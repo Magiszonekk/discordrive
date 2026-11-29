@@ -52,7 +52,7 @@ jobs:
           if [ -n "$RUN_ID" ]; then
             gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n desktop-Windows -D "$RUNNER_TEMP/inst"
           else
-            gh release download main-build -R "$GITHUB_REPOSITORY" -p "*.exe" -p build-info.json -D "$RUNNER_TEMP/inst"
+            gh release download main-build -R "$GITHUB_REPOSITORY" -p "discordrive-*-win-x64.exe" -p build-info.json -D "$RUNNER_TEMP/inst"
           fi
           ls -la "$RUNNER_TEMP/inst"
           echo "QA_BUILD=$(node -p "require(process.argv[1]).build" "$RUNNER_TEMP/inst/build-info.json")" >> "$GITHUB_ENV"
@@ -60,7 +60,12 @@ jobs:
       - name: Install it silently (as a user, per-user)
         shell: pwsh
         run: |
-          $exe = Get-ChildItem "$env:RUNNER_TEMP\inst\*.exe" | Select-Object -First 1
+          # The installer of the app only: the release also holds the command-line tool (ddn-windows-x64.exe),
+          # which is not an installer and would be started with /S instead.
+          $found = @(Get-ChildItem "$env:RUNNER_TEMP\inst\discordrive-*-win-x64.exe")
+          if ($found.Count -ne 1) { throw "expected exactly one discordrive-*-win-x64.exe, found $($found.Count): $((Get-ChildItem "$env:RUNNER_TEMP\inst").Name -join ', ')" }
+          $exe = $found[0]
+          Write-Host "installer: $($exe.Name)"
           $p = Start-Process -FilePath $exe.FullName -ArgumentList "/S" -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "installer exit $($p.ExitCode)" }
           $u = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'discordrive*' } | Select-Object -First 1).UninstallString
