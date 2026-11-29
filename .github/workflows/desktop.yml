@@ -78,6 +78,9 @@ jobs:
           # The disk test makes a photo and its stored pictures with ImageMagick.
           command -v convert || .github/scripts/apt-get.sh install -y -qq --no-install-recommends imagemagick
           ls -l /dev/fuse
+          # Sharing the disk with another local user (a media server) needs `allow_other`, which the system lets a user
+          # ask for only with this line; the sharing test mounts that way and reads as another user (sudo).
+          grep -qx user_allow_other /etc/fuse.conf || echo user_allow_other | sudo tee -a /etc/fuse.conf > /dev/null
           cargo build --release --manifest-path apps/desktop/native/fuse/Cargo.toml
           ls -l apps/desktop/native/fuse/target/release/ddn-fuse
 

@@ -35,6 +35,10 @@ export interface DesktopSettings {
   vdiskCacheBytes?: number;
   /** The disk in the system is writable (files copied in are uploaded); off by default. */
   vdiskWrite?: boolean;
+  /** Linux, read-only disk: who besides the owner reads it: a group's name or number, or "all" (needs `user_allow_other` in /etc/fuse.conf); absent: nobody. */
+  vdiskShare?: string;
+  /** Where the disk is mounted (absolute path); absent: ~/discordrive. */
+  vdiskMountpoint?: string;
 }
 
 export const DEFAULTS: DesktopSettings = { v: 1, servers: [], active: -1, autostart: true, downloadsDir: null, checkUpdates: true, localTermsAt: null, keyring: "ask" };

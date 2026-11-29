@@ -61,13 +61,13 @@ interface DesktopBridge {
   updates: {
     check(): Promise<{ current: { version: string; build: string; commit: string | null }; available: { build: string; commit: string; publishedAt: string; htmlUrl: string } | null; kind: string }>;
     download(): Promise<{ path: string; hint: string; busy: boolean; inPlace?: boolean; command?: string }>;
-    settings(patch?: { checkUpdates?: boolean; autostart?: boolean; downloadsDir?: string; keyring?: "ask" | "file"; vdisk?: boolean; vdiskCacheGb?: number; vdiskWrite?: boolean }): Promise<{
+    settings(patch?: { checkUpdates?: boolean; autostart?: boolean; downloadsDir?: string; keyring?: "ask" | "file"; vdisk?: boolean; vdiskCacheGb?: number; vdiskWrite?: boolean; vdiskShare?: string; vdiskMountpoint?: string }): Promise<{
       checkUpdates: boolean;
       autostart: boolean;
       downloadsDir: string;
       keyring?: "ask" | "file";
       platform?: string;
-      vdisk?: { on: boolean; write?: boolean; writable?: boolean; queue?: { left: number; done: number; total: number }; cacheGb: number; mountpoint: string; unavailable: string | null; state: string };
+      vdisk?: { on: boolean; write?: boolean; writable?: boolean; queue?: { left: number; done: number; total: number }; cacheGb: number; mountpoint: string; share?: string; shareError?: string | null; customMount?: boolean; mountError?: string | null; unavailable: string | null; state: string };
     }>;
     open(path: string): void;
     onProgress?(cb: (p: { done: number; total: number }) => void): void;
@@ -3197,6 +3197,8 @@ function vdiskWhy(why: string): string {
   if (/^restart the app/.test(why)) return t("app.vdisk.why.restart");
   if (/still mounted by an earlier run/.test(why)) return t("app.vdisk.why.stale", { cmd: why.match(/"([^"]+)"/)?.[1] ?? "fusermount3 -u -z ~/discordrive" });
   if (/system refused the mount/.test(why)) return t("app.vdisk.why.refused");
+  if (/user_allow_other/.test(why)) return t("app.vdisk.why.allowOther");
+  if (/bad sharing setting/.test(why)) return t("app.vdisk.why.share");
   if (/is not empty/.test(why)) return t("app.vdisk.why.notEmpty");
   return why;
 }
@@ -3218,6 +3220,9 @@ async function renderDesktopApp() {
   const vd = st.vdisk;
   $("app-vdisk-row").hidden = !vd;
   $("app-vdisk-cache-row").hidden = !vd;
+  // Linux only (the fields come with the setting): who else may read the disk, and where it is mounted.
+  $("app-vdisk-share-row").hidden = !vd || vd.share === undefined;
+  $("app-vdisk-mount-row").hidden = !vd || vd.share === undefined;
   // Windows: read-only for now (no writing switch).
   $("app-vdisk-write-row").hidden = !vd || !vd.on || !!vd.unavailable || vd.writable === false;
   if (vd) {
@@ -3226,6 +3231,16 @@ async function renderDesktopApp() {
     sw.disabled = !!vd.unavailable;
     $<HTMLInputElement>("app-vdisk-cache").value = String(vd.cacheGb);
     $<HTMLInputElement>("app-vdisk-write").checked = vd.write === true;
+    if (vd.share !== undefined) {
+      const sh = $<HTMLInputElement>("app-vdisk-share");
+      if (document.activeElement !== sh) sh.value = vd.share;
+      sh.disabled = vd.write === true;
+      $("app-vdisk-share-hint").textContent = vd.write ? t("app.vdisk.share.needsRo") : vd.shareError ? t("app.vdisk.share.bad", { why: vd.shareError }) : t("app.vdisk.share.hint");
+      const mt = $<HTMLInputElement>("app-vdisk-mount");
+      if (document.activeElement !== mt) mt.value = vd.customMount ? vd.mountpoint : "";
+      mt.placeholder = vd.customMount ? "" : vd.mountpoint;
+      $("app-vdisk-mount-hint").textContent = vd.mountError ? t("app.vdisk.mount.bad", { path: vd.mountError }) : "";
+    }
     // Files copied into the disk that are still being uploaded: how many and how far (safe to switch off?).
     const q = vd.queue;
     $("app-vdisk-write-hint").textContent = q && q.left > 0 ? tn("app.vdisk.queue", q.left, { done: fmt(q.done), total: fmt(q.total) }) : t("app.vdisk.write.hint");
@@ -3296,6 +3311,8 @@ function wireDesktopApp() {
     const gb = Math.max(1, Math.min(10_000, Math.round(Number((e.currentTarget as HTMLInputElement).value) || 10)));
     void d.updates.settings({ vdiskCacheGb: gb }).then(() => renderDesktopApp());
   };
+  $<HTMLInputElement>("app-vdisk-share").onchange = (e) => void d.updates.settings({ vdiskShare: (e.currentTarget as HTMLInputElement).value }).then(() => renderDesktopApp());
+  $<HTMLInputElement>("app-vdisk-mount").onchange = (e) => void d.updates.settings({ vdiskMountpoint: (e.currentTarget as HTMLInputElement).value }).then(() => renderDesktopApp());
   $<HTMLInputElement>("app-keyring").onchange = (e) =>
     void d.updates.settings({ keyring: (e.currentTarget as HTMLInputElement).checked ? "ask" : "file" }).then(() => toast(t("app.keyringNext"), "info"));
   $("app-downloads-pick").onclick = (e) =>

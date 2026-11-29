@@ -720,6 +720,23 @@ export function noNewPrivs(): boolean {
   }
 }
 
+/**
+ * The sharing setting of the disk ("" = off, "all", or a group's name or number) as the helper wants it:
+ * "all" / "group:<gid>". A group that does not exist is an error in words (the disk is not mounted wide open
+ * by a typo).
+ */
+export function resolveShare(spec: string | undefined): { share?: string; error?: string } {
+  const v = (spec ?? "").trim();
+  if (!v || v === "off") return {};
+  if (v === "all") return { share: "all" };
+  const name = v.replace(/^group:/, "");
+  if (/^\d+$/.test(name)) return { share: `group:${name}` };
+  if (!/^[a-z_][a-z0-9_.-]*[$]?$/i.test(name)) return { error: `no group "${v}"` };
+  const r = spawnSync("getent", ["group", name], { encoding: "utf8" });
+  const gid = r.status === 0 ? r.stdout.split(":")[2] : undefined;
+  return gid && /^\d+$/.test(gid) ? { share: `group:${gid}` } : { error: `no group "${name}"` };
+}
+
 /** PIDs of ddn-fuse processes of this user serving `mountpoint` (from /proc: no pgrep needed). */
 export function helpersFor(mountpoint: string): number[] {
   const out: number[] = [];
@@ -792,6 +809,8 @@ export class Vdisk {
       /** Where the freedesktop thumbnail cache is (default ~/.cache/thumbnails). */
       thumbnailDir?: string;
       noThumbnails?: boolean;
+      /** Read-only disk only: who besides the owner reads it (see `resolveShare`): "all" or "group:<gid>". */
+      share?: string;
     },
   ) {}
 
@@ -837,11 +856,23 @@ export class Vdisk {
     return this.mounted() && helpersFor(this.opts.mountpoint).length > 0;
   }
 
+  /** Why a helper that exited with this code will not work the next time either (null: a crash worth a retry). */
+  private fatalWhy(code: number | null): string | null {
+    if (code === 8) return "sharing needs user_allow_other in /etc/fuse.conf";
+    if (code === 2 && this.opts.share) return "the disk could not share (bad sharing setting)";
+    if (code === 4) return noNewPrivs() && !systemdUser() ? "restart the app to turn on the disk" : "the system refused the mount (fusermount3)";
+    return null;
+  }
+
   private helperGone(code: number | null, sig: string | null) {
     this.opts.log?.(`vdisk: helper exited ${code ?? sig}`);
     if (this.stopping) return;
     // A mount the helper cannot make will not work the next time either: say why, do not loop.
-    if (code === 4) return this.opts.onState?.(`error: ${noNewPrivs() && !systemdUser() ? "restart the app to turn on the disk" : "the system refused the mount (fusermount3)"}`);
+    const why = this.fatalWhy(code);
+    if (why) {
+      this.fatal = why;
+      return this.opts.onState?.(`error: ${why}`);
+    }
     // Killed or crashed while the disk should be there: clean up and mount again (a few tries).
     if (this.restarts >= 5) return this.opts.onState?.(`error: the disk stopped (helper exited ${code ?? sig})`);
     this.restarts++;
@@ -858,6 +889,8 @@ export class Vdisk {
   private stopping = false;
   private viaSystemd = false;
   private restarts = 0;
+  /** Set when the helper exited for a reason that will not go away by itself (start() then says it, not "did not mount"). */
+  private fatal: string | null = null;
 
   private async remount(): Promise<void> {
     await new Promise<void>((r) => (this.srv ? this.srv.close(() => r()) : r()));
@@ -871,6 +904,7 @@ export class Vdisk {
     const nnp = noNewPrivs();
     // no_new_privs without the user's service manager: no way to mount from this process.
     if (nnp && !systemdUser()) throw new Error("restart the app to turn on the disk");
+    this.fatal = null;
     this.cleanStale();
     for (let i = 0; i < 20 && this.mounted(); i++) await new Promise((r) => setTimeout(r, 50));
     try {
@@ -924,9 +958,10 @@ export class Vdisk {
     // fusermount3 its helper mounts with. Then the helper starts from the user's service manager
     // (systemd-run --user: a fresh process tree without the flag); the helper exits when this agent goes.
     const viaSystemd = nnp;
-    const env = this.opts.outbox ? { ...process.env, DDN_FUSE_OUTBOX: this.opts.outbox } : process.env;
+    const share = this.opts.outbox ? undefined : this.opts.share;
+    const env = { ...process.env, ...(this.opts.outbox ? { DDN_FUSE_OUTBOX: this.opts.outbox } : {}), ...(share ? { DDN_FUSE_SHARE: share } : {}) };
     this.child = viaSystemd
-      ? spawn("systemd-run", ["--user", "--quiet", "--collect", "--pipe", "--wait", `--unit=discordrive-disk-${process.pid}-${Date.now()}`, ...(this.opts.outbox ? [`--setenv=DDN_FUSE_OUTBOX=${this.opts.outbox}`] : []), this.opts.helper, mp, this.opts.socket], { stdio: ["ignore", "ignore", "pipe"] })
+      ? spawn("systemd-run", ["--user", "--quiet", "--collect", "--pipe", "--wait", `--unit=discordrive-disk-${process.pid}-${Date.now()}`, ...(this.opts.outbox ? [`--setenv=DDN_FUSE_OUTBOX=${this.opts.outbox}`] : []), ...(share ? [`--setenv=DDN_FUSE_SHARE=${share}`] : []), this.opts.helper, mp, this.opts.socket], { stdio: ["ignore", "ignore", "pipe"] })
       : spawn(this.opts.helper, [mp, this.opts.socket], { stdio: ["ignore", "ignore", "pipe"], env });
     this.viaSystemd = viaSystemd;
     this.child.stderr?.on("data", (d) => this.opts.log?.(`vdisk: ${String(d).trim()}`));
@@ -942,8 +977,11 @@ export class Vdisk {
         this.watch();
         return;
       }
+      // The helper gave up for a reason that stays (no user_allow_other, a refused mount): that reason, at once.
+      if (this.fatal) throw new Error(this.fatal);
       await new Promise((r) => setTimeout(r, 50));
     }
+    if (this.fatal) throw new Error(this.fatal);
     throw new Error("the disk did not mount");
   }
 
