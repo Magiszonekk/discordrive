@@ -480,6 +480,8 @@ export const en: Record<string, string> = {
   "app.install": "Install and restart",
   "app.checkUpdates": "Check for new versions",
   "app.vdisk": "Disk in the system (the discordrive folder in your home folder)",
+  "app.vdisk.adv": "Disk in the system: advanced",
+  "app.vdisk.adv.err": "needs attention",
   "app.vdisk.cache": "Disk cache on this computer (GB)",
   "app.vdisk.share": "Who else may read the disk (a group name, or “all”; empty = only you)",
   "app.vdisk.share.hint": "For a media server running as another user (for example group jellyfin). Needs the line user_allow_other in /etc/fuse.conf. Read-only disk only.",

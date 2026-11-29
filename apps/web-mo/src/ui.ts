@@ -2346,7 +2346,7 @@ function refreshDiskOn() {
 refreshDiskOn();
 function freeEntry(ids: string[], label: string): MenuEntry[] {
   if (!diskOn || !desktop) return [];
-  return [{ ic: "down", label: t("act.freeDisk"), key: "free-disk", run: () => void act(null, () => freeDiskCache(ids, label)) }];
+  return [{ ic: "disk-free", label: t("act.freeDisk"), key: "free-disk", run: () => void act(null, () => freeDiskCache(ids, label)) }];
 }
 async function freeDiskCache(ids: string[], label: string) {
   let files = 0;
@@ -2356,7 +2356,7 @@ async function freeDiskCache(ids: string[], label: string) {
     files += r.files;
     bytes += r.bytes;
   }
-  toast(bytes > 0 ? t("act.freeDisk.done", { name: label, size: fmt(bytes) }) : t("act.freeDisk.none", { name: label }), "info");
+  toast(bytes > 0 ? t("act.freeDisk.done", { name: label, size: fmt(bytes) }) : t("act.freeDisk.none", { name: label }), bytes > 0 ? "ok" : "info");
 }
 /** Actions of one row (the ⋯ menu and the right click); several selected rows -> the bulk actions. */
 function rowEntries(r: MenuRow): MenuEntry[] {
@@ -3271,10 +3271,12 @@ async function renderDesktopApp() {
       if (document.activeElement !== sh) sh.value = vd.share;
       sh.disabled = vd.write === true;
       $("app-vdisk-share-hint").textContent = vd.write ? t("app.vdisk.share.needsRo") : vd.shareError ? t("app.vdisk.share.bad", { why: vd.shareError }) : t("app.vdisk.share.hint");
+      $("app-vdisk-share-hint").dataset.tone = !vd.write && vd.shareError ? "err" : "";
       const mt = $<HTMLInputElement>("app-vdisk-mount");
       if (document.activeElement !== mt) mt.value = vd.customMount ? vd.mountpoint : "";
       mt.placeholder = vd.customMount ? "" : vd.mountpoint;
       $("app-vdisk-mount-hint").textContent = vd.mountError ? t("app.vdisk.mount.bad", { path: vd.mountError }) : "";
+      $("app-vdisk-mount-hint").dataset.tone = vd.mountError ? "err" : "";
     }
     // Files copied into the disk that are still being uploaded: how many and how far (safe to switch off?).
     const q = vd.queue;
@@ -3282,6 +3284,8 @@ async function renderDesktopApp() {
     if (q && q.left > 0) setTimeout(() => void renderDesktopApp(), 2000);
     const stateText = vd.state === "mounted" ? t("app.vdisk.mounted", { dir: vd.mountpoint }) : vd.state === "mounting" || vd.state === "restarting" || vd.state === "off" ? t("app.vdisk.mounting") : t("app.vdisk.failed", { why: vdiskWhy(vd.state.replace(/^error: /, "")) });
     $("app-vdisk-hint").textContent = vd.unavailable ? t("app.vdisk.unavailable", { why: vdiskWhy(vd.unavailable) }) : vd.on ? stateText : t("app.vdisk.off");
+    // Look only: an error or a missing FUSE is told apart from the plain state line (CSS reads data-tone).
+    $("app-vdisk-hint").dataset.tone = vd.unavailable || (vd.on && /^error/.test(vd.state)) ? "err" : vd.on && vd.state === "mounted" ? "ok" : "";
     // Mounting takes a moment: the state again shortly (until it is mounted or failed).
     if (vd.on && !vd.unavailable && vd.state !== "mounted" && !/^error/.test(vd.state)) setTimeout(() => void renderDesktopApp(), 1500);
   }

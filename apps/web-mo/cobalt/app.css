@@ -1537,3 +1537,59 @@ dialog.confirm .modal-acts .btn svg.i { width: 15px; height: 15px; }
   .list li[data-kind="api"] > .when { grid-column: 2 / -1; grid-row: 2; margin: 0; }
   .list li[data-kind="api"] > .iconbtn { grid-column: 4; grid-row: 1 / span 2; margin: 0; }
 }
+
+/* ── Settings → Desktop app: the disk in the system ──────────────────────────────────────────────
+ * The switch row stays where it was; what is only tuned once (folder, sharing, cache, reading ahead, fragments
+ * at once, freeing) sits in a fold under it ("Disk in the system: advanced") so the card is not a wall of fields.
+ * The fold is the same card language as the list: a hairline above, rows on paper-2 inside. Hints are one step
+ * above muted (muted on the dark paper was too faint at 12 px); a text that tells what went wrong (data-tone="err",
+ * set next to the text) gets a bar and a tint instead of staying small grey. */
+.dapp-row > span:first-child:has(> .hint) { display: grid; gap: .25rem; flex: 1; min-width: 0; }
+.dapp-row > span:first-child:has(> .hint) > .hint { margin-top: 0; max-width: 62ch; }
+.dapp-row .hint { font-size: .8125rem; line-height: 1.25rem; color: color-mix(in oklch, var(--color-muted) 45%, var(--color-ink-2)); overflow-wrap: anywhere; }
+.dapp-row .hint:empty { display: none; }
+.dapp-row .hint[data-tone="ok"]::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin: 0 .5rem .0625rem 0; border-radius: 9999px; background: var(--color-success); }
+.dapp-row .hint[data-tone="err"] { padding: .5rem .75rem; border-left: 2px solid var(--color-error); border-radius: 0 var(--radius-input) var(--radius-input) 0; background: color-mix(in oklch, var(--color-error) 9%, var(--color-paper)); color: var(--color-ink); font-weight: 500; }
+.dapp-row .hint[data-tone="err"]:empty { display: none; }
+
+.dapp-list { grid-template-columns: minmax(0, 1fr); }
+.dapp-adv { min-width: 0; border-bottom: 1px solid var(--color-rule); }
+.dapp-adv:last-child { border-bottom: 0; }
+.dapp-adv:not(:has(.dapp-row:not([hidden]))) { display: none; }
+.dapp-adv > summary { display: flex; align-items: center; gap: .625rem; min-height: 3rem; padding: .625rem .75rem .625rem 1rem; list-style: none; cursor: pointer; font-size: .875rem; line-height: 1.25rem; color: var(--color-ink); transition: background-color var(--duration-short) var(--ease-out); }
+.dapp-adv > summary::-webkit-details-marker { display: none; }
+.dapp-adv > summary:hover { background: var(--color-paper-2); }
+.dapp-adv > summary:focus-visible { outline-offset: -2px; border-radius: 0; }
+.dapp-adv-t { flex: 1; min-width: 0; font-weight: 500; }
+.dapp-adv > summary > svg.i { color: var(--color-muted); transition: transform var(--duration-short) var(--ease-out); }
+.dapp-adv[open] > summary > svg.i { transform: rotate(180deg); }
+.dapp-adv-flag { display: none; flex: none; padding: .0625rem .375rem; border: 1px solid color-mix(in oklch, var(--color-error) 55%, transparent); border-radius: var(--radius-chip); background: color-mix(in oklch, var(--color-error) 9%, var(--color-paper)); color: var(--color-error); font: 500 .6875rem/1rem var(--font-mono); letter-spacing: .06em; text-transform: uppercase; }
+.dapp-adv:not([open]):has([data-tone="err"]) .dapp-adv-flag { display: inline-block; }
+.dapp-adv-b { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--color-rule); background: var(--color-paper-2); }
+.dapp-adv-b > .dapp-row { align-items: flex-start; padding: .875rem .75rem .875rem 1rem; }
+.dapp-adv-b > .dapp-row:hover { background: color-mix(in oklch, var(--color-paper-3) 55%, var(--color-paper-2)); }
+.dapp-adv-b .input { background: var(--color-paper); }
+.dapp-adv-b .input:hover { background: var(--color-paper); border-color: var(--color-muted); }
+.dapp-adv-b .input:focus, .dapp-adv-b .input:focus-visible { border-color: var(--color-focus); }
+.dapp-adv-b .input:disabled { background: var(--color-paper-3); color: var(--color-muted); cursor: not-allowed; }
+
+/* fields: one height (2.25 rem), one right edge; numbers share a width and right-align their digits, text fields are wider */
+.dapp-row .input.sm { flex: none; width: 16rem; max-width: 45%; height: 2.25rem; margin-top: -.0625rem; }
+.dapp-row .input.sm[type="number"] { width: 6.5rem; max-width: none; text-align: right; font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
+.dapp-row .input.sm[type="number"]::-webkit-inner-spin-button { margin-left: .25rem; }
+.dapp-adv-b .dapp-row .input.sm[data-ddn="app-vdisk-mount"] { width: 18rem; }
+@media (max-width: 559.98px) {
+  /* a phone: the label takes the full width, its field under it at the full width (numbers keep their narrow box) */
+  .dapp-adv-b > .dapp-row { flex-direction: column; align-items: stretch; gap: .625rem; }
+  .dapp-adv-b .dapp-row > span:first-child { flex: none; }
+  .dapp-adv-b .dapp-row .input.sm, .dapp-adv-b .dapp-row .input.sm[data-ddn="app-vdisk-mount"] { width: 100%; max-width: none; margin-top: 0; }
+  .dapp-adv-b .dapp-row .input.sm[type="number"] { width: 7rem; max-width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .dapp-adv > summary, .dapp-adv > summary > svg.i { transition: none; } }
+
+/* Row menu: "Free space on this computer" is a long item (two thirds of a 176 px menu on a phone): the menu may widen to fit it */
+.menu button[data-ddn="menu-free-disk"] { white-space: normal; }
+.menu button[data-ddn="menu-free-disk"] svg.i { align-self: flex-start; margin-top: 2px; }
+.menu { max-width: calc(100vw - 1rem); }
+/* the toast after it names what was freed in mono-less body text, tabular so a size does not jump */
+.toast > span { font-variant-numeric: tabular-nums; }

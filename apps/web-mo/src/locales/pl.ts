@@ -538,6 +538,8 @@ export const pl: Record<string, string> = {
   "app.install": "Zainstaluj i uruchom ponownie",
   "app.checkUpdates": "Sprawdzaj nowe wersje",
   "app.vdisk": "Dysk w systemie (folder discordrive w folderze domowym)",
+  "app.vdisk.adv": "Dysk w systemie: zaawansowane",
+  "app.vdisk.adv.err": "wymaga uwagi",
   "app.vdisk.cache": "Pamięć podręczna dysku na tym komputerze (GB)",
   "app.vdisk.share": "Kto jeszcze może czytać dysk (nazwa grupy albo „all”; puste = tylko Ty)",
   "app.vdisk.share.hint": "Dla serwera multimediów działającego jako inny użytkownik (np. grupa jellyfin). Wymaga linii user_allow_other w /etc/fuse.conf. Tylko dla dysku bez zapisu.",
