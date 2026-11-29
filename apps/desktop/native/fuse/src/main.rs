@@ -10,6 +10,10 @@
 // failure. Requests: {"op":"list","id"}, {"op":"stat","id"}, {"op":"read","id","off","len"},
 // {"op":"statfs"}. The root's id is "root". Read-only unless the agent gives an outbox.
 //
+// Reads: DDN_FUSE_READERS worker threads (default 8, 0 = on the file system thread), each with its own connection
+// to the agent, so reads of different files or fragments wait for Discord side by side and a listing never waits
+// for a read.
+//
 // Sharing (read-only disk only): DDN_FUSE_SHARE=group:<gid> lets the members of that group read the disk
 // (other users get nothing; modes 0550 / 0440), DDN_FUSE_SHARE=all lets every local user (0555 / 0444).
 // Both mount with allow_other, which the system allows only with `user_allow_other` in /etc/fuse.conf.
@@ -151,8 +155,54 @@ impl Agent {
     }
 }
 
+/// A read waiting for a worker thread (the file system thread only queues it: the kernel's requests for other
+/// files, and the listing, are not held up by a read that waits for Discord).
+struct Job {
+    id: String,
+    off: u64,
+    len: u64,
+    reply: ReplyData,
+}
+
+struct Pool {
+    tx: std::sync::mpsc::Sender<Job>,
+}
+
+/// `n` workers, each with its own connection to the agent (the agent answers one request at a time per
+/// connection). None when no worker could connect: reads then run on the file system thread as before.
+fn spawn_pool(socket: &str, mountpoint: &str, n: usize) -> Option<Pool> {
+    let (tx, rx) = std::sync::mpsc::channel::<Job>();
+    let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+    let mut started = 0;
+    for _ in 0..n {
+        let Ok(s) = UnixStream::connect(socket) else { continue };
+        let mut agent = Agent { s, mountpoint: mountpoint.to_string() };
+        if agent.call(json!({ "op": "hello" })).is_err() {
+            continue;
+        }
+        let rx = rx.clone();
+        std::thread::spawn(move || loop {
+            let job = match rx.lock().unwrap().recv() {
+                Ok(j) => j,
+                Err(_) => break,
+            };
+            match agent.call(json!({ "op": "read", "id": job.id, "off": job.off, "len": job.len })) {
+                Ok((_, d)) => job.reply.data(&d),
+                Err(e) => job.reply.error(e),
+            }
+        });
+        started += 1;
+    }
+    if started == 0 {
+        return None;
+    }
+    Some(Pool { tx })
+}
+
 struct Fs {
     agent: Agent,
+    /// Reads go to these workers (None: on this thread).
+    pool: Option<Pool>,
     uid: u32,
     gid: u32,
     /// inode ↔ node ID, stable while mounted (inos shared with the invalidation thread).
@@ -441,6 +491,14 @@ impl Filesystem for Fs {
             return reply.data(&[]);
         }
         let len = (size as u64).min(total - off);
+        let reply = match &self.pool {
+            Some(p) => match p.tx.send(Job { id: id.clone(), off, len, reply }) {
+                Ok(()) => return,
+                // Every worker is gone: answered here.
+                Err(e) => e.0.reply,
+            },
+            None => reply,
+        };
         match self.agent.call(json!({ "op": "read", "id": id, "off": off, "len": len })) {
             Ok((_, d)) => reply.data(&d),
             Err(e) => reply.error(e),
@@ -918,8 +976,11 @@ fn main() {
         eprintln!("ddn-fuse: sharing needs the line `user_allow_other` in /etc/fuse.conf");
         std::process::exit(8);
     }
+    let readers = std::env::var("DDN_FUSE_READERS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8).min(32);
+    let pool = if readers == 0 { None } else { spawn_pool(&a[2], &a[1], readers) };
     let fs = Fs {
         agent: Agent { s, mountpoint: a[1].clone() },
+        pool,
         uid: unsafe { libc::getuid() },
         gid: unsafe { libc::getgid() },
         ids: HashMap::new(),

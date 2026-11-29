@@ -61,13 +61,13 @@ interface DesktopBridge {
   updates: {
     check(): Promise<{ current: { version: string; build: string; commit: string | null }; available: { build: string; commit: string; publishedAt: string; htmlUrl: string } | null; kind: string }>;
     download(): Promise<{ path: string; hint: string; busy: boolean; inPlace?: boolean; command?: string }>;
-    settings(patch?: { checkUpdates?: boolean; autostart?: boolean; downloadsDir?: string; keyring?: "ask" | "file"; vdisk?: boolean; vdiskCacheGb?: number; vdiskWrite?: boolean; vdiskShare?: string; vdiskMountpoint?: string }): Promise<{
+    settings(patch?: { checkUpdates?: boolean; autostart?: boolean; downloadsDir?: string; keyring?: "ask" | "file"; vdisk?: boolean; vdiskCacheGb?: number; vdiskWrite?: boolean; vdiskShare?: string; vdiskMountpoint?: string; vdiskReadAhead?: number; vdiskParallel?: number }): Promise<{
       checkUpdates: boolean;
       autostart: boolean;
       downloadsDir: string;
       keyring?: "ask" | "file";
       platform?: string;
-      vdisk?: { on: boolean; write?: boolean; writable?: boolean; queue?: { left: number; done: number; total: number }; cacheGb: number; mountpoint: string; share?: string; shareError?: string | null; customMount?: boolean; mountError?: string | null; unavailable: string | null; state: string };
+      vdisk?: { on: boolean; write?: boolean; writable?: boolean; queue?: { left: number; done: number; total: number }; cacheGb: number; mountpoint: string; share?: string; shareError?: string | null; customMount?: boolean; readAhead?: number; parallel?: number; mountError?: string | null; unavailable: string | null; state: string };
     }>;
     open(path: string): void;
     onProgress?(cb: (p: { done: number; total: number }) => void): void;
@@ -3223,6 +3223,8 @@ async function renderDesktopApp() {
   // Linux only (the fields come with the setting): who else may read the disk, and where it is mounted.
   $("app-vdisk-share-row").hidden = !vd || vd.share === undefined;
   $("app-vdisk-mount-row").hidden = !vd || vd.share === undefined;
+  $("app-vdisk-ahead-row").hidden = !vd || vd.readAhead === undefined;
+  $("app-vdisk-parallel-row").hidden = !vd || vd.readAhead === undefined;
   // Windows: read-only for now (no writing switch).
   $("app-vdisk-write-row").hidden = !vd || !vd.on || !!vd.unavailable || vd.writable === false;
   if (vd) {
@@ -3231,6 +3233,12 @@ async function renderDesktopApp() {
     sw.disabled = !!vd.unavailable;
     $<HTMLInputElement>("app-vdisk-cache").value = String(vd.cacheGb);
     $<HTMLInputElement>("app-vdisk-write").checked = vd.write === true;
+    if (vd.readAhead !== undefined) {
+      const ra = $<HTMLInputElement>("app-vdisk-ahead");
+      if (document.activeElement !== ra) ra.value = String(vd.readAhead);
+      const pa = $<HTMLInputElement>("app-vdisk-parallel");
+      if (document.activeElement !== pa) pa.value = String(vd.parallel ?? 8);
+    }
     if (vd.share !== undefined) {
       const sh = $<HTMLInputElement>("app-vdisk-share");
       if (document.activeElement !== sh) sh.value = vd.share;
@@ -3311,6 +3319,16 @@ function wireDesktopApp() {
     const gb = Math.max(1, Math.min(10_000, Math.round(Number((e.currentTarget as HTMLInputElement).value) || 10)));
     void d.updates.settings({ vdiskCacheGb: gb }).then(() => renderDesktopApp());
   };
+  const wholeIn = (id: string, lo: number, hi: number, then: (n: number) => void) =>
+    ($<HTMLInputElement>(id).onchange = (e) => {
+      const raw = (e.currentTarget as HTMLInputElement).value.trim();
+      const n = Math.round(Number(raw));
+      // An empty or unreadable field changes nothing (Number("") is 0, which would switch the read-ahead off).
+      if (raw !== "" && Number.isFinite(n)) then(Math.max(lo, Math.min(hi, n)));
+      else void renderDesktopApp();
+    });
+  wholeIn("app-vdisk-ahead", 0, 32, (n) => void d.updates.settings({ vdiskReadAhead: n }).then(() => renderDesktopApp()));
+  wholeIn("app-vdisk-parallel", 1, 64, (n) => void d.updates.settings({ vdiskParallel: n }).then(() => renderDesktopApp()));
   $<HTMLInputElement>("app-vdisk-share").onchange = (e) => void d.updates.settings({ vdiskShare: (e.currentTarget as HTMLInputElement).value }).then(() => renderDesktopApp());
   $<HTMLInputElement>("app-vdisk-mount").onchange = (e) => void d.updates.settings({ vdiskMountpoint: (e.currentTarget as HTMLInputElement).value }).then(() => renderDesktopApp());
   $<HTMLInputElement>("app-keyring").onchange = (e) =>

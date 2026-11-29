@@ -857,6 +857,7 @@ export class AppCore {
   /** (Re)build the client around the same store and log position (channels changed). */
   private async rebuildClient() {
     this.client = await mode.client(this.ctx!);
+    if (Object.keys(this.diskTune).length) this.client.diskReader.setLimits(this.diskTune);
     this.client.setTransferLog(this.tlog);
     this.client.setConcurrency(this.conc);
     this.client.blobs.setCdnLanes?.(this.lanes);
@@ -2251,28 +2252,18 @@ export class AppCore {
       const head = await this.c().headOf(n.content.manifestRef).catch(() => null);
       if (head && head.byteLength > end) return head.slice(off, end + 1);
     }
-    // A fragment being fetched ahead for this reader: waited for, not fetched a second time.
-    const m = (await this.c().loadManifest(n.content.manifestRef)).manifest;
-    const cs = m.chunkSizeBytes;
-    const vid = n.content.versionId;
-    for (let i = Math.floor(off / cs); i <= Math.floor(end / cs); i++) await this.vdiskAhead.get(`${vid}:${i}`);
-    const r = await this.c().readRange(id, off, end, cache);
-    // A player reads on: the next fragments are fetched now (two ahead), so playback does not stop at
-    // each fragment's end to wait for Discord.
-    const last = Math.floor(end / cs);
-    for (let i = last + 1; i <= Math.min(last + 2, m.chunks.length - 1); i++) {
-      const k = `${vid}:${i}`;
-      if (cache.has(k) || this.vdiskAhead.has(k)) continue;
-      const p = this.c()
-        .readRange(id, i * cs, i * cs, cache)
-        .then(() => {}, () => {})
-        .finally(() => this.vdiskAhead.delete(k));
-      this.vdiskAhead.set(k, p);
-    }
-    return r.data;
+    // The disk's reader: a fragment wanted twice is fetched once, a waiting reader goes before the read-ahead,
+    // the read-ahead starts at one fragment and grows while a sequential reader has to wait (fragment-reader.ts).
+    return (await this.c().readRangeForDisk(id, off, end, cache)).data;
   }
-  /** Fragments of files on the disk being fetched ahead of their reader (version:index). */
-  private readonly vdiskAhead = new Map<string, Promise<void>>();
+  /** Fragments the disk may fetch at once and how far it reads ahead (the disk's settings; null keeps the value). */
+  vdiskTune(o: { parallel?: number; readAheadMax?: number }): void {
+    // Remembered: the account may not be open yet (the agent sets the disk up at start), and the client is
+    // rebuilt when the channels change - the values then apply to the new one.
+    this.diskTune = { ...this.diskTune, ...o };
+    this.client?.diskReader.setLimits(this.diskTune);
+  }
+  private diskTune: { parallel?: number; readAheadMax?: number } = {};
 
   /**
    * Decrypted fragments of the last ranges (players read windows that overlap, seeking goes back): a few,
