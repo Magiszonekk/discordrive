@@ -30,8 +30,9 @@ included, get "Permission denied". To let one group in:
      decrypted files, so prefer a group.
    - Sharing works only while **Writing to the disk** is off. A writable disk stays private.
 
-   If the line in `/etc/fuse.conf` is missing, or the group does not exist, the disk says so in the settings
-   and is not mounted (it is never mounted more open than asked for).
+   If the line in `/etc/fuse.conf` is missing, the disk is not mounted and the settings say so (add the line, then
+   switch the disk off and on). If the group does not exist, the disk is mounted for you only, and the settings say
+   "Not shared". It is never mounted more open than asked for.
 
 3. Make the media server's user a member of that group (`usermod -aG <group> <user>`, then restart the server).
 

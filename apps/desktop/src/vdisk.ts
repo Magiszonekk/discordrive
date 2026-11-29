@@ -856,13 +856,23 @@ export class Vdisk {
     return this.mounted() && helpersFor(this.opts.mountpoint).length > 0;
   }
 
+  /** Why a helper that exited with this code will not work the next time either (null: a crash worth a retry). */
+  private fatalWhy(code: number | null): string | null {
+    if (code === 8) return "sharing needs user_allow_other in /etc/fuse.conf";
+    if (code === 2 && this.opts.share) return "the disk could not share (bad sharing setting)";
+    if (code === 4) return noNewPrivs() && !systemdUser() ? "restart the app to turn on the disk" : "the system refused the mount (fusermount3)";
+    return null;
+  }
+
   private helperGone(code: number | null, sig: string | null) {
     this.opts.log?.(`vdisk: helper exited ${code ?? sig}`);
     if (this.stopping) return;
     // A mount the helper cannot make will not work the next time either: say why, do not loop.
-    if (code === 8) return this.opts.onState?.("error: sharing needs user_allow_other in /etc/fuse.conf");
-    if (code === 2 && this.opts.share) return this.opts.onState?.("error: the disk could not share (bad sharing setting)");
-    if (code === 4) return this.opts.onState?.(`error: ${noNewPrivs() && !systemdUser() ? "restart the app to turn on the disk" : "the system refused the mount (fusermount3)"}`);
+    const why = this.fatalWhy(code);
+    if (why) {
+      this.fatal = why;
+      return this.opts.onState?.(`error: ${why}`);
+    }
     // Killed or crashed while the disk should be there: clean up and mount again (a few tries).
     if (this.restarts >= 5) return this.opts.onState?.(`error: the disk stopped (helper exited ${code ?? sig})`);
     this.restarts++;
@@ -879,6 +889,8 @@ export class Vdisk {
   private stopping = false;
   private viaSystemd = false;
   private restarts = 0;
+  /** Set when the helper exited for a reason that will not go away by itself (start() then says it, not "did not mount"). */
+  private fatal: string | null = null;
 
   private async remount(): Promise<void> {
     await new Promise<void>((r) => (this.srv ? this.srv.close(() => r()) : r()));
@@ -892,6 +904,7 @@ export class Vdisk {
     const nnp = noNewPrivs();
     // no_new_privs without the user's service manager: no way to mount from this process.
     if (nnp && !systemdUser()) throw new Error("restart the app to turn on the disk");
+    this.fatal = null;
     this.cleanStale();
     for (let i = 0; i < 20 && this.mounted(); i++) await new Promise((r) => setTimeout(r, 50));
     try {
@@ -964,8 +977,11 @@ export class Vdisk {
         this.watch();
         return;
       }
+      // The helper gave up for a reason that stays (no user_allow_other, a refused mount): that reason, at once.
+      if (this.fatal) throw new Error(this.fatal);
       await new Promise((r) => setTimeout(r, 50));
     }
+    if (this.fatal) throw new Error(this.fatal);
     throw new Error("the disk did not mount");
   }
 

@@ -543,6 +543,7 @@ export const pl: Record<string, string> = {
   "app.vdisk.share.hint": "Dla serwera multimediów działającego jako inny użytkownik (np. grupa jellyfin). Wymaga linii user_allow_other w /etc/fuse.conf. Tylko dla dysku bez zapisu.",
   "app.vdisk.share.needsRo": "Udostępnianie działa tylko przy wyłączonym zapisie na dysku.",
   "app.vdisk.share.bad": "Nie udostępniono: {why}.",
+  "app.vdisk.mount.bad": "„{path}” nie jest używany: podaj pełną ścieżkę folderu (od /), nie sam katalog główny.",
   "app.vdisk.mount": "Folder dysku (puste = discordrive w folderze domowym)",
   "app.vdisk.why.allowOther": "udostępnianie wymaga linii user_allow_other w /etc/fuse.conf (jedna linia, dopisana przez administratora)",
   "app.vdisk.why.share": "ustawienie udostępniania jest nieprawidłowe (nazwa grupy, „all” albo puste)",

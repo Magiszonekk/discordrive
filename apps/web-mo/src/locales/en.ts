@@ -485,6 +485,7 @@ export const en: Record<string, string> = {
   "app.vdisk.share.hint": "For a media server running as another user (for example group jellyfin). Needs the line user_allow_other in /etc/fuse.conf. Read-only disk only.",
   "app.vdisk.share.needsRo": "Sharing works only while writing to the disk is off.",
   "app.vdisk.share.bad": "Not shared: {why}.",
+  "app.vdisk.mount.bad": "“{path}” is not used: write the full path of a folder (starting with /), not the root.",
   "app.vdisk.mount": "Folder of the disk (empty = discordrive in your home folder)",
   "app.vdisk.why.allowOther": "sharing needs the line user_allow_other in /etc/fuse.conf (one line, added by an administrator)",
   "app.vdisk.why.share": "the sharing setting is not valid (a group name, “all”, or empty)",

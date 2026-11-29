@@ -79,9 +79,10 @@ describe.skipIf(Vdisk.unavailable(helper) !== null || allowOtherOk())("sharing r
     const mp = join(base, "d");
     const disk = new Vdisk({ helper, mountpoint: mp, socket: join(base, "run", "fuse.sock"), cache: new FragDiskCache(join(base, "frags"), 64 << 20), core: core as never, noThumbnails: true, share: "all", onState: (s) => states.push(s) });
     disks.push(disk);
-    await expect(disk.start()).rejects.toThrow();
-    for (let i = 0; i < 40 && !states.some((s) => /user_allow_other/.test(s)); i++) await new Promise((r) => setTimeout(r, 100));
-    expect(states.some((s) => /^error: .*user_allow_other.*\/etc\/fuse\.conf/.test(s))).toBe(true);
+    // The reason is what start() says, and the last state stays that reason (a later generic "did not mount" hid it).
+    await expect(disk.start()).rejects.toThrow(/user_allow_other/);
+    await new Promise((r) => setTimeout(r, 700));
+    expect(states.at(-1)).toMatch(/^error: .*user_allow_other.*\/etc\/fuse\.conf/);
     expect(disk.mounted()).toBe(false);
     await disk.stop();
   }, 60_000);

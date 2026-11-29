@@ -141,6 +141,8 @@ function vdiskShare(): { share?: string; error?: string } {
   return VDISK_WIN || settings.vdiskWrite === true ? {} : resolveShare(settings.vdiskShare);
 }
 let vdiskState = "off";
+/** The last folder the user typed that cannot be used (shown under the field; null: none). */
+let vdiskMountError: string | null = null;
 let vdiskQueue = { left: 0, done: 0, total: 0 };
 function vdiskInit(): Partial<AgentInit> {
   if (!VDISK_OS) return {};
@@ -551,9 +553,10 @@ function wireUpdates() {
     if (!VDISK_WIN && VDISK_OS && typeof p.vdiskMountpoint === "string" && p.vdiskMountpoint.trim() !== (settings.vdiskMountpoint ?? "")) {
       const m = p.vdiskMountpoint.trim();
       if (m === "" || (isAbsolute(m) && m.length < 1024 && m !== "/" && !m.includes("\0"))) {
+        vdiskMountError = null;
         settings.vdiskMountpoint = m || undefined;
         if (settings.vdisk === true) agent?.postMessage({ type: "vdisk", ...vdiskInit().vdisk! });
-      }
+      } else vdiskMountError = m;
     }
     if (VDISK_OS && typeof p.vdisk === "boolean" && p.vdisk !== (settings.vdisk === true)) {
       settings.vdisk = p.vdisk;
@@ -588,7 +591,7 @@ function wireUpdates() {
       keyring: settings.keyring,
       platform: process.platform,
       ...(VDISK_OS
-        ? { vdisk: { on: settings.vdisk === true, write: settings.vdiskWrite === true, writable: true, queue: vdiskQueue, cacheGb: Math.round((settings.vdiskCacheBytes ?? 10 * 1024 ** 3) / 1024 ** 3), mountpoint: VDISK_DIR(), ...(VDISK_WIN ? {} : { share: settings.vdiskShare ?? "", shareError: vdiskShare().error ?? null, customMount: !!settings.vdiskMountpoint }), unavailable: vdiskUnavailable(), state: vdiskState } }
+        ? { vdisk: { on: settings.vdisk === true, write: settings.vdiskWrite === true, writable: true, queue: vdiskQueue, cacheGb: Math.round((settings.vdiskCacheBytes ?? 10 * 1024 ** 3) / 1024 ** 3), mountpoint: VDISK_DIR(), ...(VDISK_WIN ? {} : { share: settings.vdiskShare ?? "", shareError: vdiskShare().error ?? null, customMount: !!settings.vdiskMountpoint, mountError: vdiskMountError }), unavailable: vdiskUnavailable(), state: vdiskState } }
         : {}),
     };
   });

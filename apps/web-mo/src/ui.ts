@@ -67,7 +67,7 @@ interface DesktopBridge {
       downloadsDir: string;
       keyring?: "ask" | "file";
       platform?: string;
-      vdisk?: { on: boolean; write?: boolean; writable?: boolean; queue?: { left: number; done: number; total: number }; cacheGb: number; mountpoint: string; share?: string; shareError?: string | null; customMount?: boolean; unavailable: string | null; state: string };
+      vdisk?: { on: boolean; write?: boolean; writable?: boolean; queue?: { left: number; done: number; total: number }; cacheGb: number; mountpoint: string; share?: string; shareError?: string | null; customMount?: boolean; mountError?: string | null; unavailable: string | null; state: string };
     }>;
     open(path: string): void;
     onProgress?(cb: (p: { done: number; total: number }) => void): void;
@@ -3239,6 +3239,7 @@ async function renderDesktopApp() {
       const mt = $<HTMLInputElement>("app-vdisk-mount");
       if (document.activeElement !== mt) mt.value = vd.customMount ? vd.mountpoint : "";
       mt.placeholder = vd.customMount ? "" : vd.mountpoint;
+      $("app-vdisk-mount-hint").textContent = vd.mountError ? t("app.vdisk.mount.bad", { path: vd.mountError }) : "";
     }
     // Files copied into the disk that are still being uploaded: how many and how far (safe to switch off?).
     const q = vd.queue;
