@@ -20,6 +20,18 @@ import { join } from "node:path";
 import { Thumbnails, type ThumbCore } from "./vdisk-thumbs.js";
 
 /** What the disk needs from the core (structural, so tests can give a fake). */
+/** What the disk's pins need to know about a file (AppCore.vdiskInfo). */
+export interface FileInfo {
+  versionId: string;
+  name: string;
+  /** The folder it is in (an ID for `vdiskList`). */
+  dir: string;
+  size: number;
+  chunkSize: number;
+  chunkCount: number;
+  head: Uint8Array | null;
+}
+
 export interface VdiskCore {
   /** The stored picture of a file (thumbnails for the file manager), null when it has none. */
   vdiskPreview?(id: string, kind: "t" | "p"): Promise<{ data: Uint8Array; mime: string } | null>;
@@ -29,7 +41,7 @@ export interface VdiskCore {
   vdiskStat(id: string): { id: string; name: string; kind: "file" | "folder"; size: number; mtime: number } | null;
   vdiskRead(id: string, off: number, len: number, cache: Map<string, Uint8Array>): Promise<Uint8Array>;
   /** What the disk needs to know about a file to keep its start and index (pins): null when it is not a file with content. */
-  vdiskInfo?(id: string): Promise<{ versionId: string; size: number; chunkSize: number; chunkCount: number; head: Uint8Array | null } | null>;
+  vdiskInfo?(id: string): Promise<FileInfo | null>;
   /** Fetch these fragments of a file into `cache` (background priority) and wait until they are there. */
   vdiskFetch?(id: string, indices: number[], cache: Map<string, Uint8Array>): Promise<void>;
   /** Writing (when the disk is writable): a closed file's local copy uploaded, folders, renames, the trash. */
@@ -132,7 +144,7 @@ class MemFront extends Map<string, Uint8Array> {
 }
 
 /** `<first 16 hex of sha256(versionId)>-<fragment index>.frag` (or `.pin`: kept past the LRU, see `pin`). */
-const FRAG_FILE = /^([0-9a-f]{16})-(\d+)\.(frag|pin)$/;
+const FRAG_FILE = /^([0-9a-f]{16})-(\d+)\.(frag|pin|sub)$/;
 /** The file's last-use time is written to disk at most this often (it only has to survive a restart roughly). */
 const TOUCH_EVERY_MS = 5 * 60_000;
 
@@ -144,6 +156,8 @@ interface FragMeta {
   at: number;
   saved: number;
   pinned: boolean;
+  /** A pin of a subtitle file (own budget), not of a video's start / index. */
+  sub?: boolean;
 }
 
 /**
@@ -162,8 +176,11 @@ export class FragDiskCache extends Map<string, Uint8Array> {
   private readonly meta = new Map<string, FragMeta>();
   /** Versions open in the system now (counted): their pins are not given back to the cache for another file's pin. */
   private readonly held = new Map<string, number>();
-  /** Bytes of pins at most (default 2 GiB). */
+  /** Bytes of pins of videos (starts, indexes) at most (default 2 GiB). */
   pinLimit = 2 * 1024 ** 3;
+  /** Bytes of subtitle files kept whole at most, a budget of their own (default 256 MiB). */
+  subLimit = 256 * 1024 ** 2;
+  private subUsed = 0;
   constructor(
     readonly dir: string,
     public limit: number,
@@ -179,10 +196,12 @@ export class FragDiskCache extends Map<string, Uint8Array> {
       }
       try {
         const st = statSync(join(dir, f));
-        const pinned = m[3] === "pin";
-        this.meta.set(`${m[1]}-${m[2]}`, { vh: m[1]!, size: st.size, at: st.mtimeMs, saved: st.mtimeMs, pinned });
+        const pinned = m[3] !== "frag";
+        const isSub = m[3] === "sub";
+        this.meta.set(`${m[1]}-${m[2]}`, { vh: m[1]!, size: st.size, at: st.mtimeMs, saved: st.mtimeMs, pinned, ...(isSub ? { sub: true } : {}) });
         this.used += st.size;
         if (pinned) this.pinnedUsed += st.size;
+        if (isSub) this.subUsed += st.size;
       } catch {
         /* gone */
       }
@@ -197,19 +216,22 @@ export class FragDiskCache extends Map<string, Uint8Array> {
     const i = k.lastIndexOf(":");
     return `${FragDiskCache.vh(k.slice(0, i))}-${Number(k.slice(i + 1))}`;
   }
-  private path(base: string, pinned: boolean) {
-    return join(this.dir, base + (pinned ? ".pin" : ".frag"));
+  private path(base: string, pinned: boolean, sub = false) {
+    return join(this.dir, base + (sub ? ".sub" : pinned ? ".pin" : ".frag"));
+  }
+  private pathOf(n: string, m: FragMeta) {
+    return this.path(n, m.pinned, m.sub === true);
   }
   override get(k: string): Uint8Array | undefined {
     const n = this.base(k);
     const m = this.meta.get(n);
     if (!m) return undefined;
     try {
-      const b = new Uint8Array(readFileSync(this.path(n, m.pinned)));
+      const b = new Uint8Array(readFileSync(this.pathOf(n, m)));
       m.at = Date.now();
       if (m.at - m.saved > TOUCH_EVERY_MS) {
         try {
-          utimesSync(this.path(n, m.pinned), m.at / 1000, m.at / 1000);
+          utimesSync(this.pathOf(n, m), m.at / 1000, m.at / 1000);
           m.saved = m.at;
         } catch {
           /* the next read tries again */
@@ -244,21 +266,29 @@ export class FragDiskCache extends Map<string, Uint8Array> {
     this.meta.delete(n);
     this.used -= m.size;
     if (m.pinned) this.pinnedUsed -= m.size;
+    if (m.sub) this.subUsed -= m.size;
   }
-  /** Keep this fragment past the LRU (false: it is not in the cache). The least recently used pin goes back when over `pinLimit`. */
-  pin(k: string): boolean {
+  /**
+   * Keep this fragment past the LRU (false: it is not in the cache). Videos' starts and indexes (`"media"`) have
+   * a budget (`pinLimit`), whole subtitle files (`"sub"`) another (`subLimit`): the least recently used pin of
+   * the kind goes back to the cache when its budget is over.
+   */
+  pin(k: string, kind: "media" | "sub" = "media"): boolean {
     const n = this.base(k);
     const m = this.meta.get(n);
     if (!m) return false;
+    const sub = kind === "sub";
     if (!m.pinned) {
       try {
-        renameSync(this.path(n, false), this.path(n, true));
+        renameSync(this.path(n, false), this.path(n, true, sub));
       } catch {
         this.forget(n, m);
         return false;
       }
       m.pinned = true;
+      if (sub) m.sub = true;
       this.pinnedUsed += m.size;
+      if (sub) this.subUsed += m.size;
     }
     m.at = Date.now();
     this.enforcePins();
@@ -267,21 +297,27 @@ export class FragDiskCache extends Map<string, Uint8Array> {
   isPinned(k: string): boolean {
     return this.meta.get(this.base(k))?.pinned === true;
   }
-  /** Give pins back to the cache (oldest first, not those of open files) until within `pinLimit`. */
+  /** Give pins back to the cache (oldest first, not those of open files) until each kind is within its budget. */
   private enforcePins() {
-    if (this.pinnedUsed <= this.pinLimit) return;
-    const order = [...this.meta].filter(([, m]) => m.pinned).sort((a, b) => a[1].at - b[1].at);
-    for (const [n, m] of order) {
-      if (this.pinnedUsed <= this.pinLimit) break;
-      if (this.held.has(m.vh)) continue;
-      try {
-        renameSync(this.path(n, true), this.path(n, false));
-      } catch {
-        this.forget(n, m);
-        continue;
+    for (const sub of [false, true]) {
+      const used = () => (sub ? this.subUsed : this.pinnedUsed - this.subUsed);
+      const limit = sub ? this.subLimit : this.pinLimit;
+      if (used() <= limit) continue;
+      const order = [...this.meta].filter(([, m]) => m.pinned && (m.sub === true) === sub).sort((a, b) => a[1].at - b[1].at);
+      for (const [n, m] of order) {
+        if (used() <= limit) break;
+        if (this.held.has(m.vh)) continue;
+        try {
+          renameSync(this.pathOf(n, m), this.path(n, false));
+        } catch {
+          this.forget(n, m);
+          continue;
+        }
+        this.pinnedUsed -= m.size;
+        if (m.sub) this.subUsed -= m.size;
+        m.pinned = false;
+        m.sub = false;
       }
-      m.pinned = false;
-      this.pinnedUsed -= m.size;
     }
     this.trim();
   }
@@ -305,7 +341,7 @@ export class FragDiskCache extends Map<string, Uint8Array> {
     let freed = 0;
     for (const [n, m] of [...this.meta]) {
       if (m.vh !== vh) continue;
-      rmSync(this.path(n, m.pinned), { force: true });
+      rmSync(this.pathOf(n, m), { force: true });
       this.forget(n, m);
       freed += m.size;
     }
@@ -315,9 +351,13 @@ export class FragDiskCache extends Map<string, Uint8Array> {
   get bytes() {
     return this.used;
   }
-  /** Bytes of pins. */
+  /** Bytes of pins (videos' and subtitles'). */
   get pinnedBytes() {
     return this.pinnedUsed;
+  }
+  /** Bytes of subtitle files kept. */
+  get subBytes() {
+    return this.subUsed;
   }
   /** Drop the least recently used (not pins) until the rest is within `limit`; fragments of open files go last. */
   trim() {
@@ -337,6 +377,7 @@ export class FragDiskCache extends Map<string, Uint8Array> {
     this.meta.clear();
     this.used = 0;
     this.pinnedUsed = 0;
+    this.subUsed = 0;
   }
 }
 
@@ -635,17 +676,32 @@ function nodeAtPath(core: VdiskCore, root0: string, path: string): string | null
   return id === "root" ? null : id;
 }
 
+/** Subtitle files a media server reads whole (and the sidecars of Blu-ray rips); bigger than SUB_MAX is not "a subtitle" here. */
+const SUB_EXT = /\.(ass|ssa|srt|vtt|sub|idx|sup)$/i;
+/** Video files whose neighbours are looked at when it is played. */
+const VIDEO_EXT = /\.(mkv|mp4|m4v|mov|avi|webm|ts|m2ts|wmv|mpe?g|ogv|flv)$/i;
+/** A subtitle file bigger than this is left to the cache (a PGS .sup of a film is tens of MB). */
+export const SUB_MAX = 4 * 1024 * 1024;
+/** Subtitle files fetched ahead for one video at most (a folder holding a whole series under one name stem). */
+const SUB_SIBLINGS_MAX = 16;
+
 /**
- * Keeps the start and the index of a file the disk is READ (not merely scanned): when a reader has gone past the
- * first fragment (fragments 0 and 1 both read), the fragments media-probe.ts picks are fetched at read-ahead
- * priority and pinned in the cache (outside its LRU limit, see FragDiskCache). A scan reads the first fragment
- * only (ffprobe), so it pins nothing; a later play then starts from the local disk: no wait for Discord for the
- * header or the index (the moov of an MP4 that follows its media data), whatever else has filled the cache since.
+ * What the disk keeps on this computer beyond the cache's LRU (see FragDiskCache):
+ *  - the start and the index of a video that is READ, not merely scanned (media-probe.ts): when a reader has gone
+ *    past the first fragment (0 and 1 both read) the fragments planPins picks are fetched at read-ahead priority
+ *    and pinned. A scan reads the first fragment only (ffprobe), so it pins nothing; a later play starts from the
+ *    local disk: no wait for Discord for the header or for the index (an MP4's moov follows its media data).
+ *  - whole subtitle files (up to SUB_MAX): fetched at the first read and kept in a budget of their own, so a
+ *    media server that re-reads the sidecar of every episode at each start never waits for Discord for it. And
+ *    when a video is first read, the subtitle files beside it whose names begin with the video's name (the
+ *    convention of media servers: `Name.pl.srt`, `Name.eng.ass`) are fetched at once, before the player asks.
  */
 export class PinKeeper {
-  private readonly info = new Map<string, Promise<{ versionId: string; size: number; chunkSize: number; chunkCount: number; head: Uint8Array | null } | null>>();
+  private readonly info = new Map<string, Promise<FileInfo | null>>();
   private readonly seen = new Map<string, Set<number>>();
   private readonly started = new Set<string>();
+  private readonly subsDone = new Set<string>();
+  private readonly siblingsDone = new Set<string>();
   /** Plans that were carried out (tests, the log). */
   readonly pinned = new Map<string, number[]>();
   constructor(
@@ -668,7 +724,10 @@ export class PinKeeper {
   async noteRead(id: string, off: number, end: number): Promise<void> {
     if (!this.core.vdiskInfo || !this.core.vdiskFetch) return;
     const i = await this.infoOf(id);
-    if (!i || i.chunkCount < 2 || end < off) return;
+    if (!i || end < off) return;
+    if (SUB_EXT.test(i.name)) return void (await this.keepSubtitle(id, i));
+    if (VIDEO_EXT.test(i.name)) void this.fetchSiblings(i).catch(() => {});
+    if (i.chunkCount < 2) return;
     if (this.started.has(i.versionId)) return;
     const seen = this.seen.get(i.versionId) ?? new Set<number>();
     for (let k = Math.floor(off / i.chunkSize); k <= Math.floor(end / i.chunkSize); k++) seen.add(k);
@@ -692,6 +751,33 @@ export class PinKeeper {
       // Tried again at a later read.
       this.started.delete(i.versionId);
       this.log?.(`vdisk: keeping the start failed: ${String((e as Error)?.message ?? e)}`);
+    }
+  }
+  /** A subtitle file: all of its fragments fetched (the first read may have been answered from the manifest) and pinned. */
+  private async keepSubtitle(id: string, i: FileInfo): Promise<void> {
+    if (i.size > SUB_MAX || i.size === 0 || this.subsDone.has(i.versionId)) return;
+    this.subsDone.add(i.versionId);
+    try {
+      const all = Array.from({ length: i.chunkCount }, (_, k) => k);
+      await this.core.vdiskFetch!(id, all, this.cache);
+      const kept = all.filter((k) => this.cache.pin(`${i.versionId}:${k}`, "sub")).length;
+      if (kept) this.log?.(`vdisk: kept a subtitle file (${i.size} bytes) on this computer`);
+    } catch (e) {
+      this.subsDone.delete(i.versionId);
+      this.log?.(`vdisk: keeping a subtitle file failed: ${String((e as Error)?.message ?? e)}`);
+    }
+  }
+  /** A video was read: its subtitle files (same folder, a name that starts with the video's name) are kept now. */
+  private async fetchSiblings(video: FileInfo): Promise<void> {
+    if (this.siblingsDone.has(video.versionId)) return;
+    this.siblingsDone.add(video.versionId);
+    const stem = video.name.replace(/\.[^.]+$/, "").toLowerCase();
+    if (!stem) return;
+    const entries = this.core.vdiskList(video.dir) ?? [];
+    const subs = entries.filter((e) => e.kind === "file" && SUB_EXT.test(e.name) && e.size > 0 && e.size <= SUB_MAX && e.name.toLowerCase().startsWith(stem + "."));
+    for (const e of subs.slice(0, SUB_SIBLINGS_MAX)) {
+      const si = await this.infoOf(e.id);
+      if (si) await this.keepSubtitle(e.id, si);
     }
   }
 }
@@ -866,7 +952,7 @@ function connection(core: VdiskCore, sock: Socket, cache: Map<string, Uint8Array
         if (p) void p.then((v) => v && disk.release(v));
         return send({});
       }
-      if (q.op === "statfs") return send({ total: disk.limit + disk.pinLimit, free: Math.max(0, disk.limit - (disk.bytes - disk.pinnedBytes)) + Math.max(0, disk.pinLimit - disk.pinnedBytes) });
+      if (q.op === "statfs") return send({ total: disk.limit + disk.pinLimit + disk.subLimit, free: Math.max(0, disk.limit - (disk.bytes - disk.pinnedBytes)) + Math.max(0, disk.pinLimit - (disk.pinnedBytes - disk.subBytes)) + Math.max(0, disk.subLimit - disk.subBytes) });
       if (q.op === "upload" && core.vdiskUpload && typeof q.path === "string" && hooks.outbox && q.path.startsWith(hooks.outbox.dir + "/") && !q.path.includes("/../")) {
         const name = String(q.name);
         // The name checked now (the close fails at once), the upload queued (cp does not wait for Discord).
