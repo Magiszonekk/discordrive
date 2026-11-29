@@ -69,6 +69,21 @@ class BackupProgressTest {
         assertEquals(BackupSeries.State(0, 5), s.start("other", 5))
     }
 
+    /**
+     * Leaving an account clears what the phone saw of its settings: the next account starts from revision 0
+     * (before, account A's revision made B's first save fail with "went back from revision 1 to 0").
+     */
+    @Test
+    fun leavingTheAccountForgetsTheSettingsRevision() {
+        DdnAi.setSettingsRev(ctx, "acctA", 7)
+        assertEquals(7L, DdnAi.settingsRev(ctx, "acctA"))
+        assertEquals("another account is not held to it", 0L, DdnAi.settingsRev(ctx, "acctB"))
+        ctx.getSharedPreferences("ddn-ai", android.content.Context.MODE_PRIVATE).edit().putLong("settings_rev", 3).apply()
+        DdnSession.forget(ctx)
+        assertEquals(0L, DdnAi.settingsRev(ctx, "acctA"))
+        assertTrue("the old unkeyed value is gone too", !ctx.getSharedPreferences("ddn-ai", android.content.Context.MODE_PRIVATE).contains("settings_rev"))
+    }
+
     @Test
     fun jobsHaveTheirOwnNotifications() {
         val ids = setOf(DdnBackup.NOTIF_ID, DdnBackup.NOTIF_FAILED, DdnAi.NOTIF_ID, SyncNotifications.NOTIF_ID)

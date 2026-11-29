@@ -306,6 +306,7 @@ class DdnSession private constructor(private val app: Context, val acct: Account
         @Synchronized
         fun forget(context: Context) {
             DdnSafe.forget(context)
+            DdnAi.forget(context)
             current?.close()
             current = null
             File(context.filesDir, "ddn-index.json").delete()

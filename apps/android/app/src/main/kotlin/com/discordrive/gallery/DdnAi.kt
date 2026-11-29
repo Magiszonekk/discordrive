@@ -67,9 +67,21 @@ object DdnAi {
 
     /** The account's settings (every mode), the revision seen kept on the phone (a rollback is refused). */
     private fun settings(c: Context, s: DdnSession) = io.github.magiszonekk.discordrive.core.AccountSettings(
-        s.sync.api, io.github.magiszonekk.discordrive.core.AccountKey.fromB64(s.acct.accountKey), s.acct.accountId, prefs(c).getLong("settings_rev", 0),
+        s.sync.api, io.github.magiszonekk.discordrive.core.AccountKey.fromB64(s.acct.accountKey), s.acct.accountId, settingsRev(c, s.acct.accountId),
     )
-    private fun keep(c: Context, st: io.github.magiszonekk.discordrive.core.AccountSettings) = prefs(c).edit().putLong("settings_rev", st.seenRevision).apply()
+    private fun keep(c: Context, st: io.github.magiszonekk.discordrive.core.AccountSettings, accountId: String) = setSettingsRev(c, accountId, st.seenRevision)
+
+    /** The settings revision this phone saw, per account: a revision of one account is no floor for another's. */
+    internal fun settingsRev(c: Context, accountId: String) = prefs(c).getLong("settings_rev_$accountId", 0)
+    internal fun setSettingsRev(c: Context, accountId: String, rev: Long) = prefs(c).edit().putLong("settings_rev_$accountId", rev).apply()
+
+    /** The account left the phone: forget its settings revision, the cached endpoint and the phone's own copy of the endpoint. */
+    fun forget(c: Context) {
+        cached = null
+        val p = prefs(c)
+        p.edit().apply { p.all.keys.filter { it == "settings_rev" || it.startsWith("settings_rev_") }.forEach { remove(it) } }.apply()
+        SecureStore(c).remove(SECRET)
+    }
 
     @Volatile private var cached: Pair<String, Describe.AiConfig?>? = null
 
@@ -103,12 +115,12 @@ object DdnAi {
             if (noSettingsRoute(e)) cached = s.acct.accountId to cfg
             return cfg
         }
-        keep(c, st)
+        keep(c, st, s.acct.accountId)
         var cfg = Describe.configOf(now)
         if (cfg == null) {
             val old = oldPlace(c, s)
             if (old != null && runCatching { st.update { v -> if (Describe.configOf(v) == null) Describe.withConfig(v, old) else v } }.isSuccess) {
-                keep(c, st)
+                keep(c, st, s.acct.accountId)
                 cfg = Describe.configOf(st.content)
                 SecureStore(c).remove(SECRET)
                 if (!s.acct.serverBlobs) runCatching { s.sync.updateVault { v -> Describe.withConfig(v, null) }; DdnAccount.setVaultRevision(c, s.sync.vaultRevision) }
@@ -132,7 +144,7 @@ object DdnAi {
         val st = settings(c, ss)
         try {
             st.update { v -> Describe.withConfig(v, cfg) }
-            keep(c, st)
+            keep(c, st, ss.acct.accountId)
             SecureStore(c).remove(SECRET)
         } catch (e: Exception) {
             if (!noSettingsRoute(e)) throw e
