@@ -31,6 +31,7 @@ const api = new HttpApi({ baseUrl: url, accountId: a.accountId, deviceId: a.devi
 const v = new WebhookVault(api, key, a.accountId);
 for (const c of ["1550000000000002001", "1550000000000002002"]) await v.addWebhook(await inspectForVault(new DiscordWebhookTransport({ apiOrigin: origin }), fake.addWebhook(c).url));
 const made = await createApiKey(api, { server: url, instanceId: a.instanceId, accountId: a.accountId, key }, "mount smoke");
+// The helper is used under the name the release gives it (ddn-fuse-linux-x64): no renaming.
 const env = { ...process.env, DDN_CONFIG_DIR: join(tmp, "cfg"), DDN_API_KEY: made.text, DDN_TEST_DISCORD_ORIGIN: origin, DDN_FUSE: helper };
 const ddn = (...a: string[]) => run(bin, a, { env, encoding: "utf8" });
 

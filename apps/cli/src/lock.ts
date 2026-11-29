@@ -42,7 +42,7 @@ function holder(dir: string): Holder | null {
 
 const busyMessage = (h: Holder) =>
   h.cmd === "mount"
-    ? `this profile is in use by \`ddn mount\` (process ${h.pid}): read the files from its folder, stop it first, or sign in a second profile with the same key (ddn login --profile NAME)`
+    ? `this profile is in use by \`ddn mount\` (process ${h.pid}): while it runs every ddn command on this profile is refused. Read the files from its folder, stop it first, or sign in a second profile with the same key (ddn login --profile NAME)`
     : `this profile is in use by \`ddn serve\` (process ${h.pid}): use its HTTP API (docs/local-api.md), stop it first, or sign in a second profile with the same key (ddn login --profile NAME)`;
 
 /**

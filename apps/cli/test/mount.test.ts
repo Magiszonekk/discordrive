@@ -9,9 +9,9 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { DiscordWebhookTransport, HttpApi, WebhookVault, createAccountHttp, createApiKey, generateDeviceKey, inspectForVault, newAccountKey } from "@ddv4/metadata-client";
@@ -41,7 +41,7 @@ describe.skipIf(process.platform === "win32")("ddn mount: helper and unit", () =
     if (existsSync(helper)) expect(findHelper(helper, {}, "/nonexistent/ddn")).toBe(helper);
     const u = unitText({ exe: "/usr/local/bin/ddn", args: ["--profile=media", "mount", "--share=jellyfin", "/srv/media dir"], mountpoint: "/srv/media dir" });
     expect(u).toContain('ExecStart=/usr/local/bin/ddn --profile=media mount --share=jellyfin "/srv/media dir"');
-    expect(u).toContain('ExecStopPost=-/usr/bin/fusermount3 -u -z "/srv/media dir"');
+    expect(u).toContain("ExecStopPost=-/bin/sh -c 'mountpoint -q \"$1\" && fusermount3 -u -z \"$1\"; exit 0' sh \"/srv/media dir\"");
     expect(u).toContain("WantedBy=default.target");
     expect(u).toContain("Restart=on-failure");
   });
@@ -93,7 +93,11 @@ describe.skipIf(!haveFuse)("ddn mount on a mount (FUSE)", () => {
     const stop = new AbortController();
     const M = mkio({}, stop.signal);
     const cacheDir = join(cfg, "mount-cache");
-    const running = main(["mount", mp, "--cache-dir", cacheDir, "--helper", helper, "--cache-gb", "1", "--json"], M.io);
+    // The helper under the name the release gives it, as a user saves it (not renamed to ddn-fuse).
+    const released = join(tmp("ddn-mount-helper-"), "ddn-fuse-linux-x64");
+    copyFileSync(helper, released);
+    chmodSync(released, 0o755);
+    const running = main(["mount", mp, "--cache-dir", cacheDir, "--helper", released, "--cache-gb", "1", "--json"], M.io);
     for (let i = 0; i < 300 && !M.out.some((l) => l.includes('"mounted"')); i++) await sleep(100);
     expect(M.out.some((l) => l.includes('"event":"mounted"'))).toBe(true);
 
@@ -136,9 +140,23 @@ describe.skipIf(!haveFuse)("ddn mount on a mount (FUSE)", () => {
     const F = mkio();
     expect(await main(["mount", full, "--helper", helper], F.io)).toBe(2);
     expect(F.err.join("\n")).toMatch(/not empty/);
-    // No helper: a clear message.
+    // No helper: a clear message; a helper that is not executable: says chmod +x, no Node stack; a file as the folder.
     const N = mkio();
     expect(await main(["mount", join(full, "y"), "--helper", "/nonexistent/ddn-fuse"], N.io)).toBe(2);
+    const plain = join(tmp("ddn-mount-noexec-"), "ddn-fuse-linux-x64");
+    copyFileSync(helper, plain);
+    chmodSync(plain, 0o644);
+    const X = mkio();
+    expect(await main(["mount", join(tmp("ddn-mount-x-"), "m"), "--helper", plain], X.io)).toBe(2);
+    expect(X.err.join("\n")).toMatch(/chmod \+x/);
+    expect(X.err.join("\n")).not.toMatch(/EACCES|at .*\.js/);
+    const asFile = join(full, "x");
+    const FF = mkio();
+    expect(await main(["mount", asFile, "--helper", helper], FF.io)).toBe(2);
+    expect(FF.err.join("\n")).toMatch(/not empty|is a file/);
+    // A relative path to the helper is taken from the current folder.
+    const rel = relative(process.cwd(), helper);
+    expect(findHelper(rel, {}, "/nonexistent/ddn")).toBe(helper);
   }, 240_000);
 });
 

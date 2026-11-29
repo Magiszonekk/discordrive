@@ -172,8 +172,9 @@ jobs:
           (command -v fusermount3 && test -e /dev/fuse) || .github/scripts/apt-get.sh install -y -qq fuse3
           exe=$(find apps/cli/dist -maxdepth 1 -name 'ddn-linux-*' ! -name 'ddn-fuse-*' | head -1)
           test -n "$exe"
-          cp "apps/cli/dist/ddn-fuse-${{ matrix.name }}" "$RUNNER_TEMP/ddn-fuse" && chmod +x "$RUNNER_TEMP/ddn-fuse"
-          DDN_BIN="$exe" DDN_FUSE="$RUNNER_TEMP/ddn-fuse" npx tsx apps/cli/test/smoke-mount.ts
+          # The helper under the name the release gives it (no renaming to ddn-fuse), as a user downloads it.
+          cp "apps/cli/dist/ddn-fuse-${{ matrix.name }}" "$RUNNER_TEMP/ddn-fuse-${{ matrix.name }}" && chmod +x "$RUNNER_TEMP/ddn-fuse-${{ matrix.name }}"
+          DDN_BIN="$exe" DDN_FUSE="$RUNNER_TEMP/ddn-fuse-${{ matrix.name }}" npx tsx apps/cli/test/smoke-mount.ts
 
       - name: Smoke test of the bundle (Linux x64 only)
         if: matrix.name == 'linux-x64'

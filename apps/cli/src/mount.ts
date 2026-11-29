@@ -11,6 +11,7 @@
 // on the same profile exclude each other, exit 7); a second profile with the same key is the way to have both.
 // Stops on SIGTERM / SIGINT (or the caller's signal): unmounts, closes the account, exit 0.
 
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -20,8 +21,10 @@ import { emit, mustResolve, ROOTS, pathOfId, type Ctx } from "./cli.js";
 /** Where the helper is looked for: --helper, DDN_FUSE, next to the executable, then PATH. */
 export function findHelper(opt: string | undefined, env: NodeJS.ProcessEnv, exe = process.execPath): string | null {
   const names = process.platform === "win32" ? ["ddn-fuse.exe"] : ["ddn-fuse"];
-  const cands = [opt, env.DDN_FUSE, ...names.map((n) => join(dirname(exe), n)), ...(env.PATH ?? "").split(process.platform === "win32" ? ";" : ":").filter(Boolean).flatMap((d) => names.map((n) => join(d, n)))];
-  for (const c of cands) if (c && isAbsolute(c) && existsSync(c)) return c;
+  // A path given by the user may be relative (to the current folder); the ones from PATH are absolute already.
+  const given = [opt, env.DDN_FUSE].filter((x): x is string => !!x).map((x) => resolve(x));
+  const cands = [...given, ...names.map((n) => join(dirname(exe), n)), ...(env.PATH ?? "").split(process.platform === "win32" ? ";" : ":").filter(Boolean).flatMap((d) => names.map((n) => join(d, n)))];
+  for (const c of cands) if (isAbsolute(c) && existsSync(c)) return c;
   return null;
 }
 
@@ -60,7 +63,7 @@ Wants=network-online.target
 Type=simple
 ExecStart=${[o.exe, ...o.args].map(quote).join(" ")}
 # A stop unmounts first; a mount left behind by a crash is taken down before the next start.
-ExecStopPost=-/usr/bin/fusermount3 -u -z ${quote(o.mountpoint)}
+ExecStopPost=-/bin/sh -c 'mountpoint -q "$1" && fusermount3 -u -z "$1"; exit 0' sh ${quote(o.mountpoint)}
 KillSignal=SIGTERM
 TimeoutStopSec=60
 Restart=on-failure
@@ -91,7 +94,11 @@ export async function mount(c: Ctx): Promise<number> {
 
   const { Vdisk, FragDiskCache, resolveShare } = await import("../../desktop/src/vdisk.js");
   const why = Vdisk.unavailable(helper);
-  if (why) throw new CliError(EXIT.usage, why === "no fusermount3" ? "fusermount3 is not installed (package fuse3)" : why === "no /dev/fuse" ? "this computer has no /dev/fuse (a container needs --device /dev/fuse)" : why);
+  if (why)
+    throw new CliError(
+      EXIT.usage,
+      why === "no fusermount3" ? "fusermount3 is not installed (package fuse3)" : why === "no /dev/fuse" ? "this computer has no /dev/fuse (a container needs --device /dev/fuse)" : why === "helper not executable" ? `${helper} is not executable: chmod +x ${helper}` : why,
+    );
   let shareSpec: string | undefined;
   if (typeof share === "string") {
     const r = resolveShare(share);
@@ -106,7 +113,17 @@ export async function mount(c: Ctx): Promise<number> {
   } catch (e) {
     if (e instanceof CliError) throw e;
     const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ENOTCONN") throw new CliError(EXIT.usage, `${mountpoint} is still mounted by an earlier run: fusermount3 -u -z ${mountpoint}`);
+    if (code === "ENOTCONN") {
+      // A mount nobody serves any more (a killed run): taken down here, then looked at again.
+      spawnSync("fusermount3", ["-u", "-z", "-q", mountpoint]);
+      try {
+        if (readdirSync(mountpoint).length) throw new CliError(EXIT.usage, `${mountpoint} is not empty`);
+      } catch (e2) {
+        if (e2 instanceof CliError) throw e2;
+        throw new CliError(EXIT.usage, `${mountpoint} is still mounted by an earlier run: fusermount3 -u -z ${mountpoint}`);
+      }
+    } else if (code === "EEXIST" || code === "ENOTDIR") throw new CliError(EXIT.usage, `${mountpoint} is a file, not a folder`);
+    else
     throw new CliError(EXIT.failed, `${mountpoint}: ${String((e as Error).message)}`);
   }
 
@@ -182,8 +199,10 @@ export async function mountUnit(c: Pick<Ctx, "io" | "p" | "json">): Promise<numb
   // `--profile P` goes before the command (as everywhere), the other options after it.
   const profile = c.p.opts.has("--profile") ? [`--profile=${String(c.p.opts.get("--profile"))}`] : [];
   const args = [...profile, "mount", ...pass.filter((a) => !a.startsWith("--profile=")), mountpoint];
+  // The bundle on Node (ddn-node.tar.gz) runs as `node ddn.cjs`: the unit must start the script, not node alone.
+  const isNode = /(^|\/)(node|nodejs)$/.test(process.execPath) && !!process.argv[1] && !process.argv[1].startsWith("-");
   const exe = process.env.DDN_EXE || process.execPath;
-  const text = unitText({ exe, args, mountpoint });
+  const text = unitText({ exe, args: isNode && !process.env.DDN_EXE ? [resolve(process.argv[1]!), ...args] : args, mountpoint });
   if (!c.p.opts.has("--install")) {
     c.io.out(text.trimEnd());
     return EXIT.ok;
