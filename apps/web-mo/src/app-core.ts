@@ -2256,6 +2256,20 @@ export class AppCore {
     // the read-ahead starts at one fragment and grows while a sequential reader has to wait (fragment-reader.ts).
     return (await this.c().readRangeForDisk(id, off, end, cache)).data;
   }
+  /** What the disk's pins need to know about a file (see vdisk.ts): its version, sizes and first bytes. */
+  async vdiskInfo(id: string): Promise<{ versionId: string; size: number; chunkSize: number; chunkCount: number; head: Uint8Array | null } | null> {
+    const n = this.c().store.getNode(id);
+    if (!n || n.kind !== "file" || !n.content) return null;
+    const { manifest } = await this.c().loadManifest(n.content.manifestRef);
+    const head = await this.c().headOf(n.content.manifestRef).catch(() => null);
+    return { versionId: n.content.versionId, size: n.content.sizeBytes, chunkSize: manifest.chunkSizeBytes, chunkCount: manifest.chunks.length, head };
+  }
+  /** Fetch fragments into `cache` at read-ahead priority and wait for them (the disk keeps them: pins). */
+  async vdiskFetch(id: string, indices: number[], cache: Map<string, Uint8Array>): Promise<void> {
+    const n = this.c().store.getNode(id);
+    if (!n || n.kind !== "file" || !n.content) return;
+    await this.c().diskReader.fetchAll(n.content, indices, cache);
+  }
   /** Fragments the disk may fetch at once and how far it reads ahead (the disk's settings; null keeps the value). */
   vdiskTune(o: { parallel?: number; readAheadMax?: number }): void {
     // Remembered: the account may not be open yet (the agent sets the disk up at start), and the client is

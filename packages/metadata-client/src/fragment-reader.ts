@@ -189,6 +189,15 @@ export class FragmentReader {
     });
   }
 
+  /** Like prefetch, and waits until every one of them is in `cache` (or failed: the first error is thrown). */
+  async fetchAll(v: ReadVersion, indices: number[], cache: Map<string, Uint8Array>): Promise<void> {
+    const { manifest, key } = await this.c.loadManifest(v.manifestRef);
+    const chunks = [...manifest.chunks].sort((a, b) => a.index - b.index);
+    const es: Entry[] = [];
+    for (const i of indices) if (i >= 0 && i < chunks.length && !cache.has(`${v.versionId}:${i}`)) es.push(this.ensure(v, chunks, key, i, 1, cache));
+    await Promise.all(es.map((e) => e.promise));
+  }
+
   /** Fragments being fetched or waiting for a slot. */
   get pending(): number {
     return this.inflight.size;

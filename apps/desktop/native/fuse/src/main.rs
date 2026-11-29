@@ -469,8 +469,10 @@ impl Filesystem for Fs {
         if is_thumbnailer(r.pid()) {
             return reply.error(libc::EACCES);
         }
-        if self.id(ino).is_none() {
-            return reply.error(libc::ENOENT);
+        let Some(id) = self.id(ino) else { return reply.error(libc::ENOENT) };
+        // The agent keeps the pins of a file that is open (FragDiskCache.hold) until it is released.
+        if !id.starts_with("out:") && !id.starts_with("new:") {
+            let _ = self.agent.call(json!({ "op": "open", "id": id }));
         }
         // The page cache keeps what was read while the file is unchanged (the next open asks getattr).
         reply.opened(0, fuser::consts::FOPEN_KEEP_CACHE)
@@ -639,7 +641,15 @@ impl Filesystem for Fs {
         }
     }
 
-    fn release(&mut self, _r: &Request, _ino: u64, fh: u64, _f: i32, _lo: Option<u64>, _fl: bool, reply: ReplyEmpty) {
+    fn release(&mut self, _r: &Request, ino: u64, fh: u64, _f: i32, _lo: Option<u64>, _fl: bool, reply: ReplyEmpty) {
+        // A handle for reading (0): the agent stops holding the file's pins.
+        if fh == 0 {
+            if let Some(id) = self.id(ino) {
+                if !id.starts_with("out:") && !id.starts_with("new:") {
+                    let _ = self.agent.call(json!({ "op": "release", "id": id }));
+                }
+            }
+        }
         let _ = self.upload(fh);
         if let Some(w) = self.open_w.remove(&fh) {
             let _ = std::fs::remove_file(&w.path);

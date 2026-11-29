@@ -53,6 +53,8 @@ export interface VdiskConfig {
   /** Fragments the disk reads ahead of a sequential reader at most / fetches at once at most (the reader's defaults when absent). */
   readAhead?: number;
   parallel?: number;
+  /** Bytes of kept starts and indexes of played files (pins) at most; the cache's own default when absent. */
+  pinBytes?: number;
   /** The disk's log file (support). */
   logFile?: string;
   /** Linux, read-only disk: "all" or "group:<gid>" (see resolveShare); absent: only the owner reads it. */
@@ -74,7 +76,10 @@ function setVdisk(cfg: VdiskConfig | undefined) {
     if (!cfg) return;
     const c = await (ready ?? Promise.reject(new Error("agent not initialised"))).catch(() => null);
     if (!c) return;
-    if (diskCache) diskCache.limit = cfg.cacheBytes;
+    if (diskCache) {
+      diskCache.limit = cfg.cacheBytes;
+      if (cfg.pinBytes !== undefined) diskCache.pinLimit = cfg.pinBytes;
+    }
     c.vdiskTune({ ...(cfg.readAhead !== undefined ? { readAheadMax: cfg.readAhead } : {}), ...(cfg.parallel !== undefined ? { parallel: cfg.parallel } : {}) });
     if (diskCache) diskCache.trim();
     if (cfg.windows) return setVdiskWin(c, cfg, cfg.windows);
@@ -97,6 +102,7 @@ function setVdisk(cfg: VdiskConfig | undefined) {
     // The account must be open (the tree from its index).
     for (let i = 0; i < 600 && !(await c.status()).signedIn; i++) await new Promise((r) => setTimeout(r, 500));
     diskCache ??= new FragDiskCache(cfg.cacheDir, cfg.cacheBytes);
+    if (cfg.pinBytes !== undefined) diskCache.pinLimit = cfg.pinBytes;
     disk = new Vdisk({ helper: cfg.helper, mountpoint: cfg.mountpoint, socket: cfg.socket, cache: diskCache, core: c as never, outbox: cfg.outbox, share: cfg.outbox ? undefined : cfg.share, log: (m) => console.error(m), onState: state, onQueue: diskQueue });
     try {
       await disk.start();
