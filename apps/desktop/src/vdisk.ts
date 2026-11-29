@@ -527,11 +527,14 @@ export function serveVdisk(core: VdiskCore, socketPath: string, cache: FragDiskC
   }
   const conns = new Set<Socket>();
   const watchers = new Set<Socket>();
+  // One in-memory front for every connection: the helper's reads come through several (a worker each), and a
+  // fragment one of them fetched must be there for the next read whichever connection it arrives on.
+  const front = new MemFront(cache, 8);
   const srv = Object.assign(
     createServer((sock) => {
       conns.add(sock);
       sock.on("close", () => (conns.delete(sock), watchers.delete(sock)));
-      connection(core, sock, cache, { ...hooks, watch: () => watchers.add(sock) });
+      connection(core, sock, front, cache, { ...hooks, watch: () => watchers.add(sock) });
     }),
     { conns, watchers },
   );
@@ -559,8 +562,7 @@ interface Hooks {
   watch?: () => void;
 }
 
-function connection(core: VdiskCore, sock: Socket, disk: FragDiskCache, hooks: Hooks) {
-  const cache = new MemFront(disk);
+function connection(core: VdiskCore, sock: Socket, cache: Map<string, Uint8Array>, disk: FragDiskCache, hooks: Hooks) {
   let buf = Buffer.alloc(0);
   let busy = Promise.resolve();
   let trusted = !hooks.token;

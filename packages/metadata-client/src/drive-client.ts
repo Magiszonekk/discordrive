@@ -32,6 +32,7 @@ import {
   spaceOf,
 } from "@ddv4/sync-core";
 import type { ArbiterApi } from "./arbiter.js";
+import { FragmentReader } from "./fragment-reader.js";
 import { AbortedError, throwIfAborted, type BlobStore, type ExtraPlacement } from "./blob-store.js";
 import { PREVIEW_KINDS, extraKey, matchExtras, openPreview, previewKeys, sealPreview, type PreviewImage, type PreviewKind } from "./previews.js";
 import {
@@ -1028,6 +1029,22 @@ export class DriveClient {
     const node = this.store.getNode(nodeId);
     if (!node || node.kind !== "file" || !node.content) throw new Error("not a file");
     return readVersionRange(this, node.content, start, end, cache, this.downloadConcurrency);
+  }
+
+  private fragmentReader: FragmentReader | null = null;
+  /**
+   * The reader of a disk (a mount): fragments fetched once however many readers want them, a priority for the
+   * reader that waits, adaptive read-ahead (see fragment-reader.ts). Created on first use.
+   */
+  get diskReader(): FragmentReader {
+    return (this.fragmentReader ??= new FragmentReader(this, { metered: () => this.net.metered() }));
+  }
+
+  /** Like readRange, through the disk reader. */
+  async readRangeForDisk(nodeId: NodeId, start: number, end: number, cache: Map<string, Uint8Array>): Promise<{ data: Uint8Array; size: number; start: number; end: number }> {
+    const node = this.store.getNode(nodeId);
+    if (!node || node.kind !== "file" || !node.content) throw new Error("not a file");
+    return this.diskReader.read(node.content, start, end, cache);
   }
 
   /**

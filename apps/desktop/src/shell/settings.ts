@@ -37,6 +37,10 @@ export interface DesktopSettings {
   vdiskWrite?: boolean;
   /** Linux, read-only disk: who besides the owner reads it: a group's name or number, or "all" (needs `user_allow_other` in /etc/fuse.conf); absent: nobody. */
   vdiskShare?: string;
+  /** The disk: fragments read ahead of a sequential reader at most (default 4; 0 = none). */
+  vdiskReadAhead?: number;
+  /** The disk: fragments fetched from Discord at once at most (default 8). */
+  vdiskParallel?: number;
   /** Where the disk is mounted (absolute path); absent: ~/discordrive. */
   vdiskMountpoint?: string;
 }

@@ -175,6 +175,8 @@ function vdiskInit(): Partial<AgentInit> {
       cacheDir: join(process.env.XDG_CACHE_HOME || join(app.getPath("home"), ".cache"), "discordrive", "frags"),
       cacheBytes: settings.vdiskCacheBytes ?? 10 * 1024 ** 3,
       ...(vdiskShare().share ? { share: vdiskShare().share } : {}),
+      ...(settings.vdiskReadAhead !== undefined ? { readAhead: settings.vdiskReadAhead } : {}),
+      ...(settings.vdiskParallel !== undefined ? { parallel: settings.vdiskParallel } : {}),
       // Files written into the disk wait for their upload here (kept across restarts).
       ...(settings.vdiskWrite === true ? { outbox: join(DATA(), "vdisk-outbox") } : {}),
     },
@@ -545,7 +547,16 @@ function wireUpdates() {
   // Settings → Desktop app: update checks, autostart, downloads folder (a folder picked in the system dialog).
   ipcMain.handle("ddn:app-settings", (e, patch: unknown) => {
     fromApp(e);
-    const p = (patch && typeof patch === "object" ? patch : {}) as { checkUpdates?: unknown; autostart?: unknown; downloadsDir?: unknown; keyring?: unknown; vdisk?: unknown; vdiskCacheGb?: unknown; vdiskWrite?: unknown; vdiskShare?: unknown; vdiskMountpoint?: unknown };
+    const p = (patch && typeof patch === "object" ? patch : {}) as { checkUpdates?: unknown; autostart?: unknown; downloadsDir?: unknown; keyring?: unknown; vdisk?: unknown; vdiskCacheGb?: unknown; vdiskWrite?: unknown; vdiskShare?: unknown; vdiskMountpoint?: unknown; vdiskReadAhead?: unknown; vdiskParallel?: unknown };
+    const whole = (v: unknown, lo: number, hi: number) => (typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi ? v : null);
+    if (VDISK_OS && whole(p.vdiskReadAhead, 0, 32) !== null && p.vdiskReadAhead !== (settings.vdiskReadAhead ?? 4)) {
+      settings.vdiskReadAhead = p.vdiskReadAhead as number;
+      agent?.postMessage({ type: "vdisk", ...vdiskInit().vdisk! });
+    }
+    if (VDISK_OS && whole(p.vdiskParallel, 1, 64) !== null && p.vdiskParallel !== (settings.vdiskParallel ?? 8)) {
+      settings.vdiskParallel = p.vdiskParallel as number;
+      agent?.postMessage({ type: "vdisk", ...vdiskInit().vdisk! });
+    }
     if (!VDISK_WIN && VDISK_OS && typeof p.vdiskShare === "string" && p.vdiskShare.trim() !== (settings.vdiskShare ?? "")) {
       settings.vdiskShare = p.vdiskShare.trim() || undefined;
       if (settings.vdisk === true) agent?.postMessage({ type: "vdisk", ...vdiskInit().vdisk! });
@@ -591,7 +602,7 @@ function wireUpdates() {
       keyring: settings.keyring,
       platform: process.platform,
       ...(VDISK_OS
-        ? { vdisk: { on: settings.vdisk === true, write: settings.vdiskWrite === true, writable: true, queue: vdiskQueue, cacheGb: Math.round((settings.vdiskCacheBytes ?? 10 * 1024 ** 3) / 1024 ** 3), mountpoint: VDISK_DIR(), ...(VDISK_WIN ? {} : { share: settings.vdiskShare ?? "", shareError: vdiskShare().error ?? null, customMount: !!settings.vdiskMountpoint, mountError: vdiskMountError }), unavailable: vdiskUnavailable(), state: vdiskState } }
+        ? { vdisk: { on: settings.vdisk === true, write: settings.vdiskWrite === true, writable: true, queue: vdiskQueue, cacheGb: Math.round((settings.vdiskCacheBytes ?? 10 * 1024 ** 3) / 1024 ** 3), mountpoint: VDISK_DIR(), ...(VDISK_WIN ? {} : { share: settings.vdiskShare ?? "", shareError: vdiskShare().error ?? null, customMount: !!settings.vdiskMountpoint, readAhead: settings.vdiskReadAhead ?? 4, parallel: settings.vdiskParallel ?? 8, mountError: vdiskMountError }), unavailable: vdiskUnavailable(), state: vdiskState } }
         : {}),
     };
   });

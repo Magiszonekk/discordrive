@@ -49,6 +49,9 @@ export interface VdiskConfig {
   cacheBytes: number;
   /** Writable (files copied in are uploaded): the queue of uploads lives here. Absent: read-only. */
   outbox?: string;
+  /** Fragments the disk reads ahead of a sequential reader at most / fetches at once at most (the reader's defaults when absent). */
+  readAhead?: number;
+  parallel?: number;
   /** The disk's log file (support). */
   logFile?: string;
   /** Linux, read-only disk: "all" or "group:<gid>" (see resolveShare); absent: only the owner reads it. */
@@ -68,6 +71,7 @@ function setVdisk(cfg: VdiskConfig | undefined) {
     const c = await (ready ?? Promise.reject(new Error("agent not initialised"))).catch(() => null);
     if (!c) return;
     if (diskCache) diskCache.limit = cfg.cacheBytes;
+    c.vdiskTune({ ...(cfg.readAhead !== undefined ? { readAheadMax: cfg.readAhead } : {}), ...(cfg.parallel !== undefined ? { parallel: cfg.parallel } : {}) });
     if (diskCache) diskCache.trim();
     if (cfg.windows) return setVdiskWin(c, cfg, cfg.windows);
     if (!cfg.on) {
