@@ -4,7 +4,7 @@
 //   - sharing to all: every local user reads (0555 / 0444);
 //   - the same file read by ffprobe as the other user;
 //   - names that are awkward for a media library (spaces, [ ] ( ) ' & #, accents, over 255 bytes) are listed and read.
-// Another user is `sudo -u nobody -g <gid>` (the kernel checks the gid, no group needs creating). Skipped without
+// Another user is `sudo setpriv` as nobody, with the shared group's gid or without it (no group needs creating). Skipped without
 // FUSE, without passwordless sudo, or where `allow_other` is not allowed (it is for root, or with the line
 // `user_allow_other` in /etc/fuse.conf).
 import { execFile, spawnSync } from "node:child_process";
@@ -33,11 +33,12 @@ function allowOtherOk(): boolean {
     return false;
   }
 }
-const sudoOk = spawnSync("sudo", ["-n", "true"]).status === 0;
+const sudoOk = spawnSync("sudo", ["-n", "setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "true"]).status === 0;
 const why = Vdisk.unavailable(helper) ?? (!allowOtherOk() ? "allow_other is not allowed (no user_allow_other in /etc/fuse.conf)" : !sudoOk ? "no passwordless sudo" : null);
 const GID = "1"; // any group the owner is not necessarily in: members are made by `sudo -g`
 /** Run a command as another user: `member` has the shared group as its primary group, else it is a stranger. */
-const as = (member: boolean, cmd: string, ...args: string[]) => run("sudo", ["-n", "-u", "nobody", ...(member ? ["-g", `#${GID}`] : []), cmd, ...args], { encoding: "buffer" });
+// (setpriv under sudo: sudoers on a runner lets the user become another user, not pick groups with `sudo -g`.)
+const as = (member: boolean, cmd: string, ...args: string[]) => run("sudo", ["-n", "setpriv", "--reuid=65534", "--regid=65534", member ? `--groups=${GID}` : "--clear-groups", cmd, ...args], { encoding: "buffer" });
 
 const fake = new FakeDiscord();
 const servers: DdnServer[] = [];
