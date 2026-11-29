@@ -857,6 +857,7 @@ export class AppCore {
   /** (Re)build the client around the same store and log position (channels changed). */
   private async rebuildClient() {
     this.client = await mode.client(this.ctx!);
+    if (Object.keys(this.diskTune).length) this.client.diskReader.setLimits(this.diskTune);
     this.client.setTransferLog(this.tlog);
     this.client.setConcurrency(this.conc);
     this.client.blobs.setCdnLanes?.(this.lanes);
@@ -2257,8 +2258,12 @@ export class AppCore {
   }
   /** Fragments the disk may fetch at once and how far it reads ahead (the disk's settings; null keeps the value). */
   vdiskTune(o: { parallel?: number; readAheadMax?: number }): void {
-    this.c().diskReader.setLimits(o);
+    // Remembered: the account may not be open yet (the agent sets the disk up at start), and the client is
+    // rebuilt when the channels change - the values then apply to the new one.
+    this.diskTune = { ...this.diskTune, ...o };
+    this.client?.diskReader.setLimits(this.diskTune);
   }
+  private diskTune: { parallel?: number; readAheadMax?: number } = {};
 
   /**
    * Decrypted fragments of the last ranges (players read windows that overlap, seeking goes back): a few,

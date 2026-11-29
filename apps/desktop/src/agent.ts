@@ -25,6 +25,7 @@ import { AppCore, type CoreEvent } from "../../web-mo/src/app-core.js";
 import { encodeBlobs } from "../../web-mo/src/rpc.js";
 import { nodePlatform, type Sealer } from "./agent/node-platform.js";
 import { checkCall } from "./agent/methods.js";
+import { serialQueue } from "./agent/serial.js";
 
 type Port = Electron.MessagePortMain;
 export interface AgentInit {
@@ -64,9 +65,12 @@ export interface VdiskConfig {
 let disk: Vdisk | null = null;
 let diskWin: VdiskWin | null = null;
 let diskCache: FragDiskCache | null = null;
-let diskBusy: Promise<void> = Promise.resolve();
+const diskQueueRun = serialQueue((e) => {
+  console.error(`agent: disk: ${String((e as Error)?.message ?? e)}`);
+  state(`error: ${String((e as Error)?.message ?? e)}`);
+});
 function setVdisk(cfg: VdiskConfig | undefined) {
-  diskBusy = diskBusy.then(async () => {
+  void diskQueueRun(async () => {
     if (!cfg) return;
     const c = await (ready ?? Promise.reject(new Error("agent not initialised"))).catch(() => null);
     if (!c) return;

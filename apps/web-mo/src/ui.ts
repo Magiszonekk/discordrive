@@ -3321,8 +3321,11 @@ function wireDesktopApp() {
   };
   const wholeIn = (id: string, lo: number, hi: number, then: (n: number) => void) =>
     ($<HTMLInputElement>(id).onchange = (e) => {
-      const n = Math.round(Number((e.currentTarget as HTMLInputElement).value));
-      if (Number.isFinite(n)) then(Math.max(lo, Math.min(hi, n)));
+      const raw = (e.currentTarget as HTMLInputElement).value.trim();
+      const n = Math.round(Number(raw));
+      // An empty or unreadable field changes nothing (Number("") is 0, which would switch the read-ahead off).
+      if (raw !== "" && Number.isFinite(n)) then(Math.max(lo, Math.min(hi, n)));
+      else void renderDesktopApp();
     });
   wholeIn("app-vdisk-ahead", 0, 32, (n) => void d.updates.settings({ vdiskReadAhead: n }).then(() => renderDesktopApp()));
   wholeIn("app-vdisk-parallel", 1, 64, (n) => void d.updates.settings({ vdiskParallel: n }).then(() => renderDesktopApp()));
