@@ -164,13 +164,16 @@ describe.skipIf(why !== null)(`disk shared with other users${why ? ` — skipped
     expect(new TextDecoder().decode((await as(true, "ls", m.dir)).stdout).split("\n")).toContain(names[1]);
     await expect(as(false, "ls", m.dir)).rejects.toThrow();
     for (const n of shortOnes) expect(await reads(true, join(m.dir, n))).toBe(sha(data));
-    if (haveVideo) {
+    // (sudo does not search the caller's PATH, so ffprobe is named by its path; where the other user cannot run
+    // it at all, e.g. a runner's private tool folder, this step is skipped.)
+    const ffprobe = spawnSync("sh", ["-c", "command -v ffprobe"], { encoding: "utf8" }).stdout.trim();
+    if (haveVideo && ffprobe && (await as(true, ffprobe, "-version").then(() => true, () => false))) {
       // The same file as a media server reads it: ffprobe as the other user.
-      const p = await as(true, "ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_name", "-of", "json", join(m.dir, "video.mp4"));
+      const p = await as(true, ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_name", "-of", "json", join(m.dir, "video.mp4"));
       const j = JSON.parse(new TextDecoder().decode(p.stdout)) as { streams: { codec_name: string }[]; format: { duration: string } };
       expect(j.streams[0]!.codec_name).toBe("h264");
       expect(Number(j.format.duration)).toBeGreaterThan(2.5);
-      await expect(as(false, "ffprobe", "-v", "error", join(m.dir, "video.mp4"))).rejects.toThrow();
+      await expect(as(false, ffprobe, "-v", "error", join(m.dir, "video.mp4"))).rejects.toThrow();
     }
     await m.disk.stop();
 
