@@ -81,8 +81,8 @@ export function forgetProfile(dir: string): boolean {
 }
 
 /** Options that may stand anywhere on the command line. Boolean flags take no value. */
-const VALUE_FLAGS = new Set(["--profile", "--key-file", "--on-conflict", "--name", "--listen", "--token-file", "--parallel"]);
-const BOOL_FLAGS = new Set(["--json", "--quiet", "-q", "--gallery", "--parents", "-p", "-l", "--long", "--permanent", "--yes", "-y", "--help", "-h", "--recursive", "-r", "--no-progress", "--transfer-log"]);
+const VALUE_FLAGS = new Set(["--profile", "--key-file", "--on-conflict", "--name", "--listen", "--token-file", "--parallel", "--share", "--cache-gb", "--pin-gb", "--read-ahead", "--auto-release-days", "--cache-dir", "--helper", "--unit-dir"]);
+const BOOL_FLAGS = new Set(["--json", "--quiet", "-q", "--gallery", "--parents", "-p", "-l", "--long", "--permanent", "--yes", "-y", "--help", "-h", "--recursive", "-r", "--no-progress", "--transfer-log", "--systemd", "--install"]);
 
 /** A file's node ID as printed by --json (16 random bytes in base64url, no padding). */
 const FILE_ID_RE = /^[A-Za-z0-9_-]{21}[AQgw]$/;

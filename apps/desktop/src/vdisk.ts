@@ -11,7 +11,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { open as openFile } from "node:fs/promises";
 import { planPins } from "./media-probe.js";
 import { createServer, type Server, type Socket } from "node:net";
@@ -1137,7 +1137,7 @@ export function resolveShare(spec: string | undefined): { share?: string; error?
 }
 
 /** PIDs of ddn-fuse processes of this user serving `mountpoint` (from /proc: no pgrep needed). */
-export function helpersFor(mountpoint: string): number[] {
+export function helpersFor(mountpoint: string, helper?: string): number[] {
   const out: number[] = [];
   const uid = process.getuid?.();
   for (const d of readdirSync("/proc")) {
@@ -1145,7 +1145,10 @@ export function helpersFor(mountpoint: string): number[] {
     try {
       if (uid !== undefined && statSync(`/proc/${d}`).uid !== uid) continue;
       const argv = readFileSync(`/proc/${d}/cmdline`, "utf8").split("\0");
-      if (argv[0]?.endsWith("ddn-fuse") && argv[1] === mountpoint) out.push(Number(d));
+      // The helper is the one we started (its path), or any file named ddn-fuse… (the release names it
+      // ddn-fuse-linux-x64 / -arm64): it serves exactly this mount point.
+      const a0 = argv[0] ?? "";
+      if (argv[1] === mountpoint && (a0 === helper || /(^|\/)ddn-fuse[^/]*$/.test(a0))) out.push(Number(d));
     } catch {
       /* gone meanwhile */
     }
@@ -1219,6 +1222,11 @@ export class Vdisk {
     if (!existsSync("/dev/fuse")) return "no /dev/fuse";
     if (spawnSync(fusermount, ["-V"]).error) return "no fusermount3";
     if (!existsSync(helper)) return "no helper";
+    try {
+      accessSync(helper, constants.X_OK);
+    } catch {
+      return "helper not executable";
+    }
     return null;
   }
 
@@ -1229,7 +1237,7 @@ export class Vdisk {
    */
   cleanStale() {
     const mp = this.opts.mountpoint;
-    for (const pid of helpersFor(mp)) {
+    for (const pid of helpersFor(mp, this.opts.helper)) {
       try {
         process.kill(pid, "SIGKILL");
       } catch {
@@ -1252,7 +1260,7 @@ export class Vdisk {
 
   /** Mounted and served: in the mount table and a helper alive for it (a killed one leaves a stale entry). */
   serving(): boolean {
-    return this.mounted() && helpersFor(this.opts.mountpoint).length > 0;
+    return this.mounted() && helpersFor(this.opts.mountpoint, this.opts.helper).length > 0;
   }
 
   /** Why a helper that exited with this code will not work the next time either (null: a crash worth a retry). */
@@ -1382,6 +1390,22 @@ export class Vdisk {
       await new Promise((r) => setTimeout(r, 50));
     }
     if (this.fatal) throw new Error(this.fatal);
+    // Not mounted in time: what was started is taken down (a helper that mounted late would leave a mount nobody serves).
+    this.stopping = true;
+    try {
+      this.child?.kill("SIGKILL");
+    } catch {
+      /* gone */
+    }
+    this.child = null;
+    for (const pid of helpersFor(mp, this.opts.helper)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    }
+    this.unmount();
     throw new Error("the disk did not mount");
   }
 
@@ -1394,7 +1418,7 @@ export class Vdisk {
     if (this.watchTimer) clearInterval(this.watchTimer);
     this.watchTimer = setInterval(() => {
       if (this.stopping || this.child === null) return;
-      if (helpersFor(this.opts.mountpoint).length === 0) {
+      if (helpersFor(this.opts.mountpoint, this.opts.helper).length === 0) {
         const c = this.child;
         this.child = null;
         c.removeAllListeners("exit");
@@ -1430,7 +1454,7 @@ export class Vdisk {
     if (this.watchTimer) clearInterval(this.watchTimer);
     this.watchTimer = null;
     // A helper started through systemd-run is not our child: it exits on the unmount (and on its socket).
-    for (const pid of this.viaSystemd ? helpersFor(this.opts.mountpoint) : []) {
+    for (const pid of this.viaSystemd ? helpersFor(this.opts.mountpoint, this.opts.helper) : []) {
       try {
         process.kill(pid, "SIGTERM");
       } catch {

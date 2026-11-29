@@ -147,9 +147,34 @@ jobs:
 
       - name: Smoke test of the executable
         run: |
-          exe=$(ls apps/cli/dist/ddn-*-* | head -1)
+          # The executable of this system (the disk helper ddn-fuse-* is kept in the same folder).
+          exe=$(find apps/cli/dist -maxdepth 1 -name 'ddn-*-*' ! -name 'ddn-fuse-*' | head -1)
+          test -n "$exe"
           "$exe" version
           DDN_BIN="$exe" npx tsx apps/cli/test/smoke.ts
+
+      # The disk helper for `ddn mount` (Linux): one executable per architecture, next to ddn. Built here (the same
+      # Rust crate the desktop app packs), kept as ddn-fuse-linux-x64 / -arm64.
+      - name: "Linux: the disk helper for `ddn mount` (ddn-fuse)"
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          cargo build --release --manifest-path apps/desktop/native/fuse/Cargo.toml
+          cp apps/desktop/native/fuse/target/release/ddn-fuse "apps/cli/dist/ddn-fuse-${{ matrix.name }}"
+          file "apps/cli/dist/ddn-fuse-${{ matrix.name }}" || true
+
+      # `ddn mount` with the executable and the helper just built: a folder that shows the account's file. Needs FUSE
+      # (the runner has /dev/fuse; fuse3 is installed when missing).
+      - name: "Linux: `ddn mount` with the built executable and helper"
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          (command -v fusermount3 && test -e /dev/fuse) || .github/scripts/apt-get.sh install -y -qq fuse3
+          exe=$(find apps/cli/dist -maxdepth 1 -name 'ddn-linux-*' ! -name 'ddn-fuse-*' | head -1)
+          test -n "$exe"
+          # The helper under the name the release gives it (no renaming to ddn-fuse), as a user downloads it.
+          cp "apps/cli/dist/ddn-fuse-${{ matrix.name }}" "$RUNNER_TEMP/ddn-fuse-${{ matrix.name }}" && chmod +x "$RUNNER_TEMP/ddn-fuse-${{ matrix.name }}"
+          DDN_BIN="$exe" DDN_FUSE="$RUNNER_TEMP/ddn-fuse-${{ matrix.name }}" npx tsx apps/cli/test/smoke-mount.ts
 
       - name: Smoke test of the bundle (Linux x64 only)
         if: matrix.name == 'linux-x64'
@@ -286,7 +311,7 @@ jobs:
           {
             echo "Automatic build of \`main\` (not signed; see the README on Windows SmartScreen). The app checks this release and offers the new version; it never installs anything by itself."
             echo
-            echo "Command line \`ddn\` (docs/cli.md, docs/local-api.md): \`ddn-linux-x64\`, \`ddn-linux-arm64\`, \`ddn-windows-x64.exe\` (one file, no installation), \`ddn-node.tar.gz\` (for Node.js 22.13+). Check for a newer one with \`ddn version\`; it never updates itself."
+            echo "Command line \`ddn\` (docs/cli.md, docs/local-api.md): \`ddn-linux-x64\`, \`ddn-linux-arm64\`, \`ddn-windows-x64.exe\` (one file, no installation), \`ddn-node.tar.gz\` (for Node.js 22.13+); \`ddn mount\` (Linux, a folder for Jellyfin) also needs the helper \`ddn-fuse-linux-x64\` / \`ddn-fuse-linux-arm64\` next to \`ddn\` (named \`ddn-fuse\`). Check for a newer one with \`ddn version\`; it never updates itself."
             echo
             echo "commit: $GITHUB_SHA"
             echo "built: $(date -u +'%Y-%m-%d %H:%M UTC')"

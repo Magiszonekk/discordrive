@@ -38,6 +38,33 @@ included, get "Permission denied". To let one group in:
 
 The settings live in `desktop-settings.json` (`vdiskShare`, `vdiskMountpoint`) next to the app's other settings.
 
+## Without the desktop app: `ddn mount`
+
+A server with no desktop runs the same disk from the command line (Linux). You need the executable `ddn`, the helper
+`ddn-fuse` (the release has `ddn-fuse-linux-x64` and `ddn-fuse-linux-arm64`: `chmod +x` it, then save it next to `ddn`
+as `ddn-fuse`, or point `DDN_FUSE` / `--helper` at it), the package `fuse3`, and an API key (`ddn login`, docs/cli.md).
+
+```
+ddn mount /srv/media --share jellyfin --cache-gb 20
+```
+
+- `--share GROUP|all` is the sharing of the section above (it needs `user_allow_other` in `/etc/fuse.conf` too).
+- `--cache-gb N` (default 10) is the cache; `--pin-gb N` the budget for kept starts and indexes (default 2);
+  `--read-ahead N` (default 4) and `--parallel N` (default 8) as in the app; `--auto-release-days N` frees videos not played
+  for N days (default 60, 0 = never); `--cache-dir DIR` moves the cache (default: inside the profile).
+- It runs until stopped (SIGTERM / Ctrl+C) and then unmounts. One process at a time uses a profile: while `ddn mount`
+  runs, every other `ddn` command on that profile (`ls`, `get`, `put`, `serve`, …) stops with exit code 7 and does
+  nothing; a second profile with the same key (`ddn login --profile NAME`) is the way to use the command line next to
+  it. The folder must be empty (a mount left by a killed run is taken down first).
+- The helper file from the release may keep its name (`ddn-fuse-linux-x64`); make it executable (`chmod +x`) and give
+  its absolute path with `--helper` or `DDN_FUSE`, or save it next to `ddn` as `ddn-fuse`.
+- `ddn cache drop /Anime/Show` frees what the cache holds for a folder (when `ddn mount` is not running on the profile).
+- As a service: `ddn mount --systemd --share jellyfin /srv/media` prints a systemd user unit; with `--install` it is
+  written to `~/.config/systemd/user/ddn-mount.service`. Then
+  `systemctl --user daemon-reload && systemctl --user enable --now ddn-mount.service`, and once
+  `loginctl enable-linger $USER` so it runs when nobody is logged in. Start Jellyfin after it (for a container:
+  `depends_on` is not enough across the host; `Restart=` on the container and `rslave` below cover a late mount).
+
 ## Where the folder is
 
 The default is `~/discordrive`. To use another folder (for example `/srv/media`), write its absolute path in
