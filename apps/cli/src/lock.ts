@@ -41,7 +41,9 @@ function holder(dir: string): Holder | null {
 }
 
 const busyMessage = (h: Holder) =>
-  `this profile is in use by \`ddn serve\` (process ${h.pid}): use its HTTP API (docs/local-api.md), stop it first, or sign in a second profile with the same key (ddn login --profile NAME)`;
+  h.cmd === "mount"
+    ? `this profile is in use by \`ddn mount\` (process ${h.pid}): read the files from its folder, stop it first, or sign in a second profile with the same key (ddn login --profile NAME)`
+    : `this profile is in use by \`ddn serve\` (process ${h.pid}): use its HTTP API (docs/local-api.md), stop it first, or sign in a second profile with the same key (ddn login --profile NAME)`;
 
 /**
  * Take the profile's lock for `cmd`. `serve` and anything else waits while an ordinary command holds it
@@ -66,7 +68,7 @@ export async function lockProfile(dir: string, cmd: string, onWait?: (h: Holder 
   while (!tryTake()) {
     const h = holder(dir);
     // A serve seen twice in a row (not a stale lock.json a new holder has not rewritten yet): stop now.
-    if (h && h.cmd === "serve" && alive(h.pid)) {
+    if (h && (h.cmd === "serve" || h.cmd === "mount") && alive(h.pid)) {
       if (servedBy === h.pid) {
         db.close();
         throw new CliError(EXIT.busy, busyMessage(h));

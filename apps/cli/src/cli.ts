@@ -65,6 +65,10 @@ Commands:
   rm PATH...             to the trash; --permanent deletes for good (asks, or --yes)
   find TEXT              search by name
   serve [--listen H:P]   local HTTP API for scripts and services (docs/local-api.md)
+  mount DIR              the account as a read-only folder (Linux, FUSE) for Jellyfin and other readers (docs/jellyfin.md)
+                         --share GROUP|all, --cache-gb N, --pin-gb N, --read-ahead N, --parallel N, --auto-release-days N,
+                         --systemd [--install] prints / installs a systemd user unit
+  cache drop PATH...     free what the mounted disk's cache holds for files and folders
   logout                 forget the key on this computer (revoke it in the app)
   version
 
@@ -140,6 +144,8 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   let core: Core | null = null;
   let lock = null as ProfileLock | null;
   try {
+    // The unit file for `ddn mount` needs no account.
+    if (p.cmd === "mount" && p.opts.has("--systemd")) return await (await import("./mount.js")).mountUnit({ io, p, json });
     if (p.cmd === "login") return await login(io, p, json);
     if (p.cmd === "logout") return await logout(io, p, json);
     if (!COMMANDS[p.cmd]) throw new CliError(EXIT.usage, `unknown command ${p.cmd} (ddn help)`);
@@ -272,14 +278,14 @@ async function openAccount(io: CliIo, p: ParsedArgs, locked: (l: ProfileLock) =>
     const prof = readProfile(dir);
     mode = prof?.mode ?? (await instanceMode(k.server));
     ensurePrivateDir(dir);
-    core = await loadCore(dir, mode, io, true, p.cmd === "serve" ? "serve" : "cli");
+    core = await loadCore(dir, mode, io, true, p.cmd === "serve" || p.cmd === "mount" ? "serve" : "cli");
     await core.useApiKey(keyText);
     if (!prof) writeProfile(dir, { v: 1, server: k.server, mode, accountId: k.accountId, deviceId: k.deviceId, at: Date.now() });
   } else {
     const prof = readProfile(dir);
     if (!prof || !existsSync(join(dir, "keys.bin"))) throw new CliError(EXIT.auth, "not signed in: run `ddn login` (or set DDN_API_KEY)");
     mode = prof.mode;
-    core = await loadCore(dir, mode, io, false, p.cmd === "serve" ? "serve" : "cli");
+    core = await loadCore(dir, mode, io, false, p.cmd === "serve" || p.cmd === "mount" ? "serve" : "cli");
   }
   try {
     await core.open();
@@ -383,6 +389,18 @@ const COMMANDS: Record<string, Cmd> = {
   async serve(c) {
     const { serve } = await import("./serve.js");
     return serve(c);
+  },
+
+  // The account as a read-only folder for a media server (Linux, FUSE): mount.ts. Keeps the profile like `serve`.
+  async mount(c) {
+    const { mount } = await import("./mount.js");
+    return mount(c);
+  },
+
+  // What the disk's cache keeps: `ddn cache drop PATH…` frees it for files and folders.
+  async cache(c) {
+    const { cacheDrop } = await import("./mount.js");
+    return cacheDrop(c);
   },
 
   async whoami(c) {
