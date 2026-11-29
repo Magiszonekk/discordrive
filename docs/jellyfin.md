@@ -73,7 +73,10 @@ again.
 
 ## Docker
 
-Bind the **subfolder** with the library, read-only, not the whole disk (the disk holds all your Drive files):
+Two ways, depending on whether the disk is shared with a group (`user_allow_other`, above).
+
+**Shared with the media server's group.** Bind the **subfolder** with the library, read-only, not the whole disk (the
+disk holds all your Drive files):
 
 ```yaml
 services:
@@ -90,8 +93,33 @@ services:
           propagation: rslave
 ```
 
-`rslave` makes a mount that appears or is renewed after the container started visible inside it. Start the app
-(and with it the disk) before the container, or restart the container after the disk is remounted.
+**Not shared** (nothing in `/etc/fuse.conf`). The Docker daemon runs as root and may not even look inside a mount that
+only your user can enter, so a bind of `/srv/media/Anime` is refused (`stat …: permission denied`). Bind the folder
+**above** the mount point instead and run the container as your own user:
+
+```yaml
+services:
+  jellyfin:
+    image: jellyfin/jellyfin
+    user: "1000:1000"     # your user and group (`id`)
+    volumes:
+      - type: bind
+        source: /srv             # the folder that holds the mount point /srv/media
+        target: /srv
+        read_only: true
+        bind:
+          propagation: rslave
+```
+
+(Everything in `/srv` is then visible to the container, so keep nothing else there.)
+
+`rslave` makes a mount that appears or is renewed after the container started visible inside it. Checked with
+Jellyfin 12.4.0 in a container started before the mount: the library listed and read; when `ddn mount` was stopped the
+folder disappeared inside the container (`No such file or directory`), and when it was started again the files were
+back **without restarting the container**. When the helper process was killed (`kill -9`), `ddn mount` started it again
+within 4 seconds and the container read files through the same path. Jellyfin itself does not notice an empty library
+unless it scans while the disk is away: a scan of an unmounted folder looks like "all files were deleted", so schedule
+scans and keep the disk mounted before Jellyfin starts.
 
 ## Names
 
@@ -102,28 +130,76 @@ services:
 - Renaming a file in the account changes its path, so the media server sees a new file.
 - Names are kept in Unicode normal form NFC.
 
+## Library settings that matter
+
+In the library's settings in Jellyfin (names as in the API of 12.4.0; the web page words them a little differently):
+
+- **Real-time monitoring** (`EnableRealtimeMonitor`): off. Changes made on other devices are not announced to a FUSE
+  folder reliably; use a scheduled scan.
+- **Trickplay** (`EnableTrickplayImageExtraction`, `ExtractTrickplayImagesDuringLibraryScan`) and **chapter images**
+  (`EnableChapterImageExtraction`, `ExtractChapterImagesDuringLibraryScan`): off. Measured on three test videos
+  (540 MB together), a full refresh read 154 MB with these off and **540 MB, every byte, with both on** (78 s against
+  39 s). On a library of hundreds of episodes this is the whole library.
+- **Save artwork / metadata into media folders** (`SaveLocalMetadata`, `SaveTrickplayWithMedia`): off. The disk is
+  read-only; Jellyfin keeps its images in its own folders.
+- A library created through the API of 12.4.0 had all of these off; the setup page of the web interface may preselect
+  others, so look.
+
 ## What reading costs
 
-- A scan reads the start of each file and, for MP4 with the index at the end, the last piece too: about 10–20 MB
-  per file. A library of a thousand episodes is 10–20 GB of downloads for the first scan; schedule scans rather than
-  using real-time monitoring (it is not reliable on a FUSE disk).
-- Turn off library options that read whole files (video preview thumbnails / trickplay, chapter images, extracting
-  embedded subtitles during a scan) for a library on this disk, or they download the library.
+Measured with Jellyfin 12.4.0 (in a container) and `ddn mount` 0.1.646 against a real Discord server, on a computer
+whose internet link carries about 10.8 MB/s (about 100 Mb/s; measured with a download from a speed-test server). Three
+test videos of 40 s each: A = MP4 with the index at the end, 80 Mb/s, 382 MiB; B = MKV with an embedded ASS subtitle and
+a font, 20 Mb/s, 95 MiB; C = MP4 with the index first, 8 Mb/s, 38 MiB, with a `.ass` file beside it. Every figure is
+from a cold cache (nothing downloaded before) unless it says otherwise; one run each, so treat the second digit as noise.
+
+- **A first scan** (library scan, trickplay and chapter images off) read 186 MB of the 540 MB: 11 of 39 pieces of A, 5
+  of 10 of B, 3 of 4 of C, plus the `.ass`. Of A that is the first 10 pieces and the last one: more than "the start and
+  the end", about a quarter of an 80 Mb/s file. All three items were listed within 16 s of starting the scan. For a planning figure use tens of MB per file, not 10–20, and schedule the first scan; a later scan of
+  files that did not change read nothing.
+- Jellyfin's scan read enough of A and B (more than the first two pieces) for the disk to record them as **played**;
+  C, which it read less of, was not. See "Freeing space" below.
+- **Direct play** (the client asks `Range: bytes=0-` and reads at 10 MB/s, an 80 Mb/s file): the first byte after
+  0.4 s; 94 MB in 20 s; a request for the index at the end of the file was answered in 0.02 s (it was already on this
+  computer); a seek into the middle, cold, 3.3 s to the first byte.
+- **Transcoding** to 3 Mb/s (Jellyfin's HLS): the first segment after 2.3 s for C, 4.0 s for B and 8.3 s for A; four
+  segments in 4.1 s / 7.9 s / 17.9 s.
+  The MKV (B) was read whole by the time its first four segments were out.
+- **What the link allows** (a reader that takes the file at its own bitrate, cold, 40 s):
+
+  | stream | gaps longer than 0.4 s | worst gap | first 1 MiB |
+  |---|---|---|---|
+  | one stream 40 Mb/s (5 MB/s) | 2 | 2.3 s | 1.5 s |
+  | one stream 80 Mb/s (10 MB/s) | 18 (falls 23 s behind) | 3.6 s | 1.6 s |
+  | three streams of 20 Mb/s (7.5 MB/s together) | 4, 4, 8 | 7–9 s | 3 s |
+
+  So a 100 Mb/s link carries one 40 Mb/s stream with an occasional pause, but not an 80 Mb/s one and not three streams
+  at once from a cold cache. All of the 80 Mb/s case and most of the three-stream case are the link and Discord's
+  speed, not the disk: read as fast as possible, the same file came at 5.1 MB/s (78 s for 382 MiB). With a link twice as
+  fast, the earlier measurements on a 44 MB/s server had no gaps at 40, 80 and 128 Mb/s. Choose **direct play** for what
+  fits and let Jellyfin **transcode** the rest to a lower bitrate; it is the only way to a smooth picture from a cold
+  cache at 100 Mb/s with a 4K source.
 - Subtitle files beside a video (`.ass`, `.ssa`, `.srt`, `.vtt`, `.sub`, `.idx`, `.sup`, up to 4 MB each) are kept whole
   on this computer from the first time they are read, in a budget of their own (256 MB, outside the cache limit), and
-  when a video is played the files beside it whose names begin with its name (`Name.pl.srt`, `Name.eng.ass`) are fetched
-  at once. A media server re-reading them at each start never waits for Discord for them.
-- The start and the index of a video you actually play (not one that was only scanned) are kept too, outside the cache
-  limit (up to 2 GB for all videos), so playing it again starts at once even after the cache was filled by other files.
+  the ones beside a video whose names begin with its name (`Name.pl.srt`, `Name.eng.ass`) are fetched at the first read
+  of that video, **a scan included**. A media server re-reading them at each start never waits for Discord for them.
+- The start and the index of a video that was read on from its beginning are kept too, outside the cache limit (up to
+  2 GB for all videos), so playing it again starts at once even after the cache was filled by other files.
 - Freeing space: **Free space on this computer** in the menu of a file or a folder (in the app's window) frees everything
   the disk keeps for it here: cached pieces, the kept start and index, the subtitles. Nothing is deleted from the
   account, and the file reads again, fetching its pieces anew. Videos that were not **played** for 60 days (the
   setting *Free videos not played for*, 0 = never) give their kept start and cached pieces back by themselves,
-  checked at start and every hour. "Played" means a program read on from the start of the file; a scan by a media
-  server (it reads the beginning and the end) does not count, so a library that is only scanned does not stay
-  "recently played".
-- Subtitles embedded in an MKV are spread over the whole file: extracting one reads most of it (measured: 64 % of
-  a 640 MB file). Subtitles as separate `.ass` / `.srt` files next to the video are tiny.
+  checked at start and every hour. "Played" means a program read on from the start of the file: a scan that reads several of
+  the first pieces counts as that (Jellyfin's did for two of the three test files), so a scanned library is freed 60 days
+  after the **last** scan, not 60 days after it was last watched.
+- Subtitles embedded in an MKV are spread over the whole file: extracting one reads all of it (measured: the 95 MiB
+  test file, 15 s; earlier, 64 % of a 640 MB file). Subtitles as separate `.ass` / `.srt` files next to the video are tiny.
+  Jellyfin did not extract them during the scan.
 - Seeking in a video costs one piece (about 10 MB) and, at a cold start, a moment to get its link from Discord.
-- Your internet connection is the limit: a link negotiated at 100 Mb/s carries one 40 Mb/s 4K stream but not a
-  80 Mb/s one, however the disk reads.
+- Your internet connection is the limit, whatever the disk does.
+
+## Not verified here
+
+Two hours of play and the expiry of Discord's download links during it; a gigabit link; the sharing through `allow_other`
+with a container's root user (the group sharing itself is tested with a second user); more than three streams; real
+4K files; other media servers; a library of thousands of files (the scan figures above are for three).
