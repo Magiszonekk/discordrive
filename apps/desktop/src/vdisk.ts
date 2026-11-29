@@ -13,6 +13,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { open as openFile } from "node:fs/promises";
+import { planPins } from "./media-probe.js";
 import { createServer, type Server, type Socket } from "node:net";
 import { release as osRelease } from "node:os";
 import { join } from "node:path";
@@ -27,6 +28,10 @@ export interface VdiskCore {
   vdiskList(id: string): { id: string; name: string; kind: "file" | "folder"; size: number; mtime: number; thumbHidden?: boolean }[] | null;
   vdiskStat(id: string): { id: string; name: string; kind: "file" | "folder"; size: number; mtime: number } | null;
   vdiskRead(id: string, off: number, len: number, cache: Map<string, Uint8Array>): Promise<Uint8Array>;
+  /** What the disk needs to know about a file to keep its start and index (pins): null when it is not a file with content. */
+  vdiskInfo?(id: string): Promise<{ versionId: string; size: number; chunkSize: number; chunkCount: number; head: Uint8Array | null } | null>;
+  /** Fetch these fragments of a file into `cache` (background priority) and wait until they are there. */
+  vdiskFetch?(id: string, indices: number[], cache: Map<string, Uint8Array>): Promise<void>;
   /** Writing (when the disk is writable): a closed file's local copy uploaded, folders, renames, the trash. */
   vdiskUpload?(path: string, dirId: string, name: string, previews?: { kind: "t" | "p"; mime: string; width: number; height: number; data: Uint8Array }[] | null, onProgress?: (done: number, total: number) => void): Promise<{ id: string }>;
   vdiskMkdir?(dirId: string, name: string): Promise<{ id: string }>;
@@ -126,98 +131,212 @@ class MemFront extends Map<string, Uint8Array> {
   }
 }
 
+/** `<first 16 hex of sha256(versionId)>-<fragment index>.frag` (or `.pin`: kept past the LRU, see `pin`). */
+const FRAG_FILE = /^([0-9a-f]{16})-(\d+)\.(frag|pin)$/;
+/** The file's last-use time is written to disk at most this often (it only has to survive a restart roughly). */
+const TOUCH_EVERY_MS = 5 * 60_000;
+
+interface FragMeta {
+  /** Hash of the version ID (names the files; `dropVersion` finds a version's files by it). */
+  vh: string;
+  size: number;
+  /** Last use (memory); saved to the file's mtime at most every TOUCH_EVERY_MS. */
+  at: number;
+  saved: number;
+  pinned: boolean;
+}
+
+/**
+ * Decrypted fragments on this computer: a Map "<versionId>:<index>" → bytes, so readVersionRange / the disk
+ * reader use it as their fragment cache. Two kinds of file, both in `dir`:
+ *   - `.frag`: the cache. At most `limit` bytes, the least recently used go first.
+ *   - `.pin`: fragments kept on purpose (the start and the index of a file being played, see media-probe.ts):
+ *     outside `limit`, at most `pinLimit` bytes together, the least recently used pin goes back to the cache when over.
+ * The names carry the version (hash), so a version's files are found and dropped without a table in memory,
+ * and the last-use times survive a restart (the files' mtimes). Files of the earlier naming are deleted at start
+ * (it is a cache: they are fetched again).
+ */
 export class FragDiskCache extends Map<string, Uint8Array> {
   private used = 0;
-  private readonly meta = new Map<string, { size: number; at: number }>();
-  /** Version IDs of files open in the system: their fragments stay. */
-  readonly pinned = new Set<string>();
+  private pinnedUsed = 0;
+  private readonly meta = new Map<string, FragMeta>();
+  /** Versions open in the system now (counted): their pins are not given back to the cache for another file's pin. */
+  private readonly held = new Map<string, number>();
+  /** Bytes of pins at most (default 2 GiB). */
+  pinLimit = 2 * 1024 ** 3;
   constructor(
     readonly dir: string,
     public limit: number,
   ) {
     super();
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    // What an earlier run left: kept (it is the cache), counted, oldest first.
     for (const f of readdirSync(dir)) {
-      if (!f.endsWith(".frag")) continue;
+      const m = FRAG_FILE.exec(f);
+      if (!m) {
+        // The earlier naming (a hash of the whole key): gone, fetched again when read.
+        if (f.endsWith(".frag")) rmSync(join(dir, f), { force: true });
+        continue;
+      }
       try {
         const st = statSync(join(dir, f));
-        this.meta.set(f.slice(0, -5), { size: st.size, at: st.mtimeMs });
+        const pinned = m[3] === "pin";
+        this.meta.set(`${m[1]}-${m[2]}`, { vh: m[1]!, size: st.size, at: st.mtimeMs, saved: st.mtimeMs, pinned });
         this.used += st.size;
+        if (pinned) this.pinnedUsed += st.size;
       } catch {
         /* gone */
       }
     }
+    this.enforcePins();
     this.trim();
   }
-  private file(k: string) {
-    return join(this.dir, createHash("sha256").update(k).digest("hex").slice(0, 40) + ".frag");
+  private static vh(versionId: string) {
+    return createHash("sha256").update(versionId).digest("hex").slice(0, 16);
   }
-  private keyName(k: string) {
-    return createHash("sha256").update(k).digest("hex").slice(0, 40);
+  private base(k: string) {
+    const i = k.lastIndexOf(":");
+    return `${FragDiskCache.vh(k.slice(0, i))}-${Number(k.slice(i + 1))}`;
+  }
+  private path(base: string, pinned: boolean) {
+    return join(this.dir, base + (pinned ? ".pin" : ".frag"));
   }
   override get(k: string): Uint8Array | undefined {
-    const n = this.keyName(k);
+    const n = this.base(k);
     const m = this.meta.get(n);
     if (!m) return undefined;
     try {
-      const b = new Uint8Array(readFileSync(this.file(k)));
+      const b = new Uint8Array(readFileSync(this.path(n, m.pinned)));
       m.at = Date.now();
+      if (m.at - m.saved > TOUCH_EVERY_MS) {
+        try {
+          utimesSync(this.path(n, m.pinned), m.at / 1000, m.at / 1000);
+          m.saved = m.at;
+        } catch {
+          /* the next read tries again */
+        }
+      }
       return b;
     } catch {
-      this.meta.delete(n);
-      this.used -= m.size;
+      this.forget(n, m);
       return undefined;
     }
   }
   override has(k: string): boolean {
-    return this.meta.has(this.keyName(k));
+    return this.meta.has(this.base(k));
   }
   override set(k: string, v: Uint8Array): this {
-    const n = this.keyName(k);
+    const n = this.base(k);
     if (this.meta.has(n)) return this;
     // A fragment bigger than the whole limit is not kept (it is still returned to the reader).
     if (v.byteLength > this.limit) return this;
     try {
-      writeFileSync(this.file(k), v, { mode: 0o600 });
+      writeFileSync(this.path(n, false), v, { mode: 0o600 });
     } catch {
       return this;
     }
-    this.meta.set(n, { size: v.byteLength, at: Date.now() });
+    const now = Date.now();
+    this.meta.set(n, { vh: n.slice(0, 16), size: v.byteLength, at: now, saved: now, pinned: false });
     this.used += v.byteLength;
-    this.owner.set(n, k.split(":")[0]!);
     this.trim();
     return this;
   }
-  private readonly owner = new Map<string, string>();
-  /** Bytes in the cache now. */
+  private forget(n: string, m: FragMeta) {
+    this.meta.delete(n);
+    this.used -= m.size;
+    if (m.pinned) this.pinnedUsed -= m.size;
+  }
+  /** Keep this fragment past the LRU (false: it is not in the cache). The least recently used pin goes back when over `pinLimit`. */
+  pin(k: string): boolean {
+    const n = this.base(k);
+    const m = this.meta.get(n);
+    if (!m) return false;
+    if (!m.pinned) {
+      try {
+        renameSync(this.path(n, false), this.path(n, true));
+      } catch {
+        this.forget(n, m);
+        return false;
+      }
+      m.pinned = true;
+      this.pinnedUsed += m.size;
+    }
+    m.at = Date.now();
+    this.enforcePins();
+    return this.meta.get(n)?.pinned === true;
+  }
+  isPinned(k: string): boolean {
+    return this.meta.get(this.base(k))?.pinned === true;
+  }
+  /** Give pins back to the cache (oldest first, not those of open files) until within `pinLimit`. */
+  private enforcePins() {
+    if (this.pinnedUsed <= this.pinLimit) return;
+    const order = [...this.meta].filter(([, m]) => m.pinned).sort((a, b) => a[1].at - b[1].at);
+    for (const [n, m] of order) {
+      if (this.pinnedUsed <= this.pinLimit) break;
+      if (this.held.has(m.vh)) continue;
+      try {
+        renameSync(this.path(n, true), this.path(n, false));
+      } catch {
+        this.forget(n, m);
+        continue;
+      }
+      m.pinned = false;
+      this.pinnedUsed -= m.size;
+    }
+    this.trim();
+  }
+  /** A file of this version is open in the system (counted): its pins stay while it is. */
+  hold(versionId: string) {
+    const vh = FragDiskCache.vh(versionId);
+    this.held.set(vh, (this.held.get(vh) ?? 0) + 1);
+  }
+  release(versionId: string) {
+    const vh = FragDiskCache.vh(versionId);
+    const n = (this.held.get(vh) ?? 0) - 1;
+    if (n > 0) this.held.set(vh, n);
+    else this.held.delete(vh);
+  }
+  isHeld(versionId: string): boolean {
+    return this.held.has(FragDiskCache.vh(versionId));
+  }
+  /** Every fragment of this version, pins too (the version is gone, or the user frees it). Bytes freed. */
+  dropVersion(versionId: string): number {
+    const vh = FragDiskCache.vh(versionId);
+    let freed = 0;
+    for (const [n, m] of [...this.meta]) {
+      if (m.vh !== vh) continue;
+      rmSync(this.path(n, m.pinned), { force: true });
+      this.forget(n, m);
+      freed += m.size;
+    }
+    return freed;
+  }
+  /** Bytes in the cache now, pins included. */
   get bytes() {
     return this.used;
   }
-  /** Drop the least recently used until under the limit (not the fragments of open files). */
+  /** Bytes of pins. */
+  get pinnedBytes() {
+    return this.pinnedUsed;
+  }
+  /** Drop the least recently used (not pins) until the rest is within `limit`; fragments of open files go last. */
   trim() {
-    if (this.used <= this.limit) return;
-    const order = [...this.meta].sort((a, b) => a[1].at - b[1].at);
+    if (this.used - this.pinnedUsed <= this.limit) return;
+    const order = [...this.meta]
+      .filter(([, m]) => !m.pinned)
+      .sort((a, b) => Number(this.held.has(a[1].vh)) - Number(this.held.has(b[1].vh)) || a[1].at - b[1].at);
     for (const [n, m] of order) {
-      if (this.used <= this.limit) break;
-      const v = this.owner.get(n);
-      if (v && this.pinned.has(v)) continue;
-      try {
-        unlinkSync(join(this.dir, n + ".frag"));
-      } catch {
-        /* gone already */
-      }
-      this.meta.delete(n);
-      this.owner.delete(n);
-      this.used -= m.size;
+      if (this.used - this.pinnedUsed <= this.limit) break;
+      rmSync(this.path(n, false), { force: true });
+      this.forget(n, m);
     }
   }
   override clear() {
     rmSync(this.dir, { recursive: true, force: true });
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     this.meta.clear();
-    this.owner.clear();
     this.used = 0;
+    this.pinnedUsed = 0;
   }
 }
 
@@ -516,6 +635,67 @@ function nodeAtPath(core: VdiskCore, root0: string, path: string): string | null
   return id === "root" ? null : id;
 }
 
+/**
+ * Keeps the start and the index of a file the disk is READ (not merely scanned): when a reader has gone past the
+ * first fragment (fragments 0 and 1 both read), the fragments media-probe.ts picks are fetched at read-ahead
+ * priority and pinned in the cache (outside its LRU limit, see FragDiskCache). A scan reads the first fragment
+ * only (ffprobe), so it pins nothing; a later play then starts from the local disk: no wait for Discord for the
+ * header or the index (the moov of an MP4 that follows its media data), whatever else has filled the cache since.
+ */
+export class PinKeeper {
+  private readonly info = new Map<string, Promise<{ versionId: string; size: number; chunkSize: number; chunkCount: number; head: Uint8Array | null } | null>>();
+  private readonly seen = new Map<string, Set<number>>();
+  private readonly started = new Set<string>();
+  /** Plans that were carried out (tests, the log). */
+  readonly pinned = new Map<string, number[]>();
+  constructor(
+    private readonly core: VdiskCore,
+    private readonly cache: FragDiskCache,
+    private readonly log?: (m: string) => void,
+  ) {}
+  infoOf(id: string) {
+    let p = this.info.get(id);
+    if (!p) {
+      p = (this.core.vdiskInfo?.(id) ?? Promise.resolve(null)).catch(() => null);
+      this.info.set(id, p);
+      while (this.info.size > 256) this.info.delete(this.info.keys().next().value!);
+      // A failure is not remembered: the next read asks again.
+      void p.then((r) => r === null && this.info.get(id) === p && this.info.delete(id));
+    }
+    return p;
+  }
+  /** A read of bytes [off, end] of the file `id` was answered. */
+  async noteRead(id: string, off: number, end: number): Promise<void> {
+    if (!this.core.vdiskInfo || !this.core.vdiskFetch) return;
+    const i = await this.infoOf(id);
+    if (!i || i.chunkCount < 2 || end < off) return;
+    if (this.started.has(i.versionId)) return;
+    const seen = this.seen.get(i.versionId) ?? new Set<number>();
+    for (let k = Math.floor(off / i.chunkSize); k <= Math.floor(end / i.chunkSize); k++) seen.add(k);
+    this.seen.delete(i.versionId);
+    this.seen.set(i.versionId, seen);
+    while (this.seen.size > 512) this.seen.delete(this.seen.keys().next().value!);
+    if (!(seen.has(0) && seen.has(1))) return;
+    this.started.add(i.versionId);
+    const pp = planPins(i.head, i.size, i.chunkSize);
+    // Only media a player starts (MP4 / MOV, Matroska / WebM): the start of an archive or a document is not worth
+    // a place in the budget.
+    if (pp.kind === "other") return;
+    const plan = pp.fragments.filter((k) => k < i.chunkCount);
+    try {
+      // Straight into the disk cache (not the memory front): a pin is for later, not for this read.
+      await this.core.vdiskFetch(id, plan, this.cache);
+      const kept = plan.filter((k) => this.cache.pin(`${i.versionId}:${k}`));
+      this.pinned.set(i.versionId, kept);
+      this.log?.(`vdisk: kept ${kept.length} fragment(s) of a file for a quick start`);
+    } catch (e) {
+      // Tried again at a later read.
+      this.started.delete(i.versionId);
+      this.log?.(`vdisk: keeping the start failed: ${String((e as Error)?.message ?? e)}`);
+    }
+  }
+}
+
 export function serveVdisk(core: VdiskCore, socketPath: string, cache: FragDiskCache, hooks: Hooks = {}): Server & { conns: Set<Socket>; watchers: Set<Socket> } {
   // A Windows named pipe (\\.\pipe\…): any process of the user can open it, so the helper proves itself
   // with the secret it was started with (hooks.token, its first request "hello").
@@ -530,11 +710,12 @@ export function serveVdisk(core: VdiskCore, socketPath: string, cache: FragDiskC
   // One in-memory front for every connection: the helper's reads come through several (a worker each), and a
   // fragment one of them fetched must be there for the next read whichever connection it arrives on.
   const front = new MemFront(cache, 8);
+  const pins = new PinKeeper(core, cache, hooks.log);
   const srv = Object.assign(
     createServer((sock) => {
       conns.add(sock);
       sock.on("close", () => (conns.delete(sock), watchers.delete(sock)));
-      connection(core, sock, front, cache, { ...hooks, watch: () => watchers.add(sock) });
+      connection(core, sock, front, cache, pins, { ...hooks, watch: () => watchers.add(sock) });
     }),
     { conns, watchers },
   );
@@ -560,9 +741,22 @@ interface Hooks {
   /** The writable disk's queue of uploads (an upload's path must be inside its directory). */
   outbox?: Outbox;
   watch?: () => void;
+  log?: (m: string) => void;
 }
 
-function connection(core: VdiskCore, sock: Socket, cache: Map<string, Uint8Array>, disk: FragDiskCache, hooks: Hooks) {
+function connection(core: VdiskCore, sock: Socket, cache: Map<string, Uint8Array>, disk: FragDiskCache, pins: PinKeeper, hooks: Hooks) {
+  // Files this connection (a helper) has open: the version of each is held (its pins stay) until it is released
+  // or the connection ends. The version is looked up in the background; release waits for that lookup.
+  const opens = new Map<string, Promise<string | null>[]>();
+  const heldVersion = (id: string) =>
+    pins.infoOf(id).then((i) => {
+      if (i) disk.hold(i.versionId);
+      return i?.versionId ?? null;
+    });
+  sock.on("close", () => {
+    for (const l of opens.values()) for (const p of l) void p.then((v) => v && disk.release(v));
+    opens.clear();
+  });
   let buf = Buffer.alloc(0);
   let busy = Promise.resolve();
   let trusted = !hooks.token;
@@ -656,9 +850,23 @@ function connection(core: VdiskCore, sock: Socket, cache: Map<string, Uint8Array
             await fh.close();
           }
         }
-        return send({}, await core.vdiskRead(String(q.id), q.off!, q.len!, cache));
+        const data = await core.vdiskRead(String(q.id), q.off!, q.len!, cache);
+        if (data.byteLength) void pins.noteRead(String(q.id), q.off!, q.off! + data.byteLength - 1).catch(() => {});
+        return send({}, data);
       }
-      if (q.op === "statfs") return send({ total: disk.limit, free: Math.max(0, disk.limit - disk.bytes) });
+      // The helper opens / closes a file for reading (answered at once; the lookup runs in the background).
+      if (q.op === "open" && typeof q.id === "string" && !q.id.startsWith("out:")) {
+        const l = opens.get(q.id) ?? [];
+        l.push(heldVersion(q.id));
+        opens.set(q.id, l);
+        return send({});
+      }
+      if (q.op === "release" && typeof q.id === "string") {
+        const p = opens.get(q.id)?.shift();
+        if (p) void p.then((v) => v && disk.release(v));
+        return send({});
+      }
+      if (q.op === "statfs") return send({ total: disk.limit + disk.pinLimit, free: Math.max(0, disk.limit - (disk.bytes - disk.pinnedBytes)) + Math.max(0, disk.pinLimit - disk.pinnedBytes) });
       if (q.op === "upload" && core.vdiskUpload && typeof q.path === "string" && hooks.outbox && q.path.startsWith(hooks.outbox.dir + "/") && !q.path.includes("/../")) {
         const name = String(q.name);
         // The name checked now (the close fails at once), the upload queued (cp does not wait for Discord).
@@ -948,6 +1156,7 @@ export class Vdisk {
       this.outbox.kick();
     }
     this.srv = serveVdisk(core, this.opts.socket, this.opts.cache, {
+      log: this.opts.log,
       outbox: this.outbox ?? undefined,
       listed: (id, entries) => {
         this.listedNow.set(id, entries.map((e) => ({ id: e.id, name: e.name })));
@@ -1146,7 +1355,7 @@ export class VdiskWin {
       this.outbox.onDone = (_dir, _name, pending, err, nodeId) => this.tell({ uploaded: { pending, id: nodeId ?? null, err } });
       this.outbox.kick();
     }
-    this.srv = serveVdisk(core, this.opts.socket, this.opts.cache, { token: this.token, root: this.opts.mountpoint, outbox: this.outbox ?? undefined, listed: (id) => void this.listedNow.set(id, true) });
+    this.srv = serveVdisk(core, this.opts.socket, this.opts.cache, { log: this.opts.log, token: this.token, root: this.opts.mountpoint, outbox: this.outbox ?? undefined, listed: (id) => void this.listedNow.set(id, true) });
     // The thumbnail provider (a DLL Explorer loads) reaches the agent with this (its own user's file).
     if (this.opts.thumbConfig) {
       mkdirSync(join(this.opts.thumbConfig, ".."), { recursive: true });

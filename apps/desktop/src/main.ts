@@ -177,6 +177,7 @@ function vdiskInit(): Partial<AgentInit> {
       ...(vdiskShare().share ? { share: vdiskShare().share } : {}),
       ...(settings.vdiskReadAhead !== undefined ? { readAhead: settings.vdiskReadAhead } : {}),
       ...(settings.vdiskParallel !== undefined ? { parallel: settings.vdiskParallel } : {}),
+      ...(settings.vdiskPinBytes !== undefined ? { pinBytes: settings.vdiskPinBytes } : {}),
       // Files written into the disk wait for their upload here (kept across restarts).
       ...(settings.vdiskWrite === true ? { outbox: join(DATA(), "vdisk-outbox") } : {}),
     },

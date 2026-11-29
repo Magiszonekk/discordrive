@@ -39,6 +39,8 @@ export interface DesktopSettings {
   vdiskShare?: string;
   /** The disk: fragments read ahead of a sequential reader at most (default 4; 0 = none). */
   vdiskReadAhead?: number;
+  /** The disk: bytes of kept starts and indexes of played files (pins) at most (default 2 GB). */
+  vdiskPinBytes?: number;
   /** The disk: fragments fetched from Discord at once at most (default 8). */
   vdiskParallel?: number;
   /** Where the disk is mounted (absolute path); absent: ~/discordrive. */
