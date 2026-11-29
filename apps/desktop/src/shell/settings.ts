@@ -39,6 +39,8 @@ export interface DesktopSettings {
   vdiskShare?: string;
   /** The disk: fragments read ahead of a sequential reader at most (default 4; 0 = none). */
   vdiskReadAhead?: number;
+  /** The disk: days a video may go unplayed before its cached start is freed (0 = never; default 60). */
+  vdiskAutoReleaseDays?: number;
   /** The disk: bytes of kept starts and indexes of played files (pins) at most (default 2 GB). */
   vdiskPinBytes?: number;
   /** The disk: fragments fetched from Discord at once at most (default 8). */

@@ -61,13 +61,13 @@ interface DesktopBridge {
   updates: {
     check(): Promise<{ current: { version: string; build: string; commit: string | null }; available: { build: string; commit: string; publishedAt: string; htmlUrl: string } | null; kind: string }>;
     download(): Promise<{ path: string; hint: string; busy: boolean; inPlace?: boolean; command?: string }>;
-    settings(patch?: { checkUpdates?: boolean; autostart?: boolean; downloadsDir?: string; keyring?: "ask" | "file"; vdisk?: boolean; vdiskCacheGb?: number; vdiskWrite?: boolean; vdiskShare?: string; vdiskMountpoint?: string; vdiskReadAhead?: number; vdiskParallel?: number }): Promise<{
+    settings(patch?: { checkUpdates?: boolean; autostart?: boolean; downloadsDir?: string; keyring?: "ask" | "file"; vdisk?: boolean; vdiskCacheGb?: number; vdiskWrite?: boolean; vdiskShare?: string; vdiskMountpoint?: string; vdiskReadAhead?: number; vdiskParallel?: number; vdiskAutoReleaseDays?: number }): Promise<{
       checkUpdates: boolean;
       autostart: boolean;
       downloadsDir: string;
       keyring?: "ask" | "file";
       platform?: string;
-      vdisk?: { on: boolean; write?: boolean; writable?: boolean; queue?: { left: number; done: number; total: number }; cacheGb: number; mountpoint: string; share?: string; shareError?: string | null; customMount?: boolean; readAhead?: number; parallel?: number; mountError?: string | null; unavailable: string | null; state: string };
+      vdisk?: { on: boolean; write?: boolean; writable?: boolean; queue?: { left: number; done: number; total: number }; cacheGb: number; mountpoint: string; share?: string; shareError?: string | null; customMount?: boolean; readAhead?: number; parallel?: number; autoReleaseDays?: number; mountError?: string | null; unavailable: string | null; state: string };
     }>;
     open(path: string): void;
     onProgress?(cb: (p: { done: number; total: number }) => void): void;
@@ -2337,6 +2337,27 @@ function openRowMenu(btn: HTMLElement, r: MenuRow) {
   openMenu(rowEntries(r), { button: btn }, "row");
 }
 
+// ── free what the disk in the system keeps on this computer for a file or a folder (desktop app, Linux) ──
+/** The disk in the system is on and mounted-able (known from the app's settings; refreshed when they are read). */
+let diskOn = false;
+function refreshDiskOn() {
+  if (desktop?.platform === "linux") void desktop.updates.settings().then((st) => void (diskOn = !!st.vdisk?.on && !st.vdisk.unavailable), () => {});
+}
+refreshDiskOn();
+function freeEntry(ids: string[], label: string): MenuEntry[] {
+  if (!diskOn || !desktop) return [];
+  return [{ ic: "down", label: t("act.freeDisk"), key: "free-disk", run: () => void act(null, () => freeDiskCache(ids, label)) }];
+}
+async function freeDiskCache(ids: string[], label: string) {
+  let files = 0;
+  let bytes = 0;
+  for (const id of ids) {
+    const r = await core.vdiskRelease(id, true);
+    files += r.files;
+    bytes += r.bytes;
+  }
+  toast(bytes > 0 ? t("act.freeDisk.done", { name: label, size: fmt(bytes) }) : t("act.freeDisk.none", { name: label }), "info");
+}
 /** Actions of one row (the ⋯ menu and the right click); several selected rows -> the bulk actions. */
 function rowEntries(r: MenuRow): MenuEntry[] {
   if (selected.size > 1 && selected.has(r.id)) {
@@ -2348,6 +2369,7 @@ function rowEntries(r: MenuRow): MenuEntry[] {
       { ic: "move", label: t("act.move"), key: "move", run: bulkMove },
       ...otherSpaceEntry([...selected.keys()], selected.get([...selected.keys()][0]!)?.name ?? ""),
       ...bulkThumbEntry(),
+      ...freeEntry([...selected.keys()], tn("bulk.count", n)),
       { ic: "lock", label: t("safe.in"), key: "to-safe", run: () => void act(null, () => safeMoveIn([...selected.keys()], tn("bulk.count", n))) },
       { ic: "x", label: t("bulk.clear"), key: "clear", run: clearSelection },
       { ic: "trash", label: t("act.trash"), key: "trash", run: () => void act(null, bulkTrash), danger: true },
@@ -2363,6 +2385,7 @@ function rowEntries(r: MenuRow): MenuEntry[] {
     { ic: "move", label: t("act.move"), key: "move", run: () => void openMove([r.id], r.name) },
     ...otherSpaceEntry([r.id], r.name),
     ...thumbEntry(r),
+    ...freeEntry([r.id], r.name),
     ...(inRecovered() ? [] : ["sep" as const, { ic: "lock", label: t("safe.in"), key: "to-safe", run: () => void act(null, () => safeMoveIn([r.id], r.name)) }]),
     { ic: "trash", label: t("act.trash"), key: "trash", run: () => void act(null, () => trashItems([r])), danger: true },
   ];
@@ -3209,6 +3232,7 @@ async function renderDesktopApp() {
   // "About this browser" (tab, local copy in the browser) is for the web app; the desktop app has its card.
   $("browser-section").hidden = true;
   const [st, caps] = await Promise.all([desktop.updates.settings(), core.capabilities()]);
+  diskOn = !!st.vdisk?.on && !st.vdisk.unavailable;
   $<HTMLInputElement>("app-check-updates").checked = st.checkUpdates;
   $<HTMLInputElement>("app-autostart").checked = st.autostart;
   $("app-downloads").textContent = st.downloadsDir;
@@ -3225,6 +3249,7 @@ async function renderDesktopApp() {
   $("app-vdisk-mount-row").hidden = !vd || vd.share === undefined;
   $("app-vdisk-ahead-row").hidden = !vd || vd.readAhead === undefined;
   $("app-vdisk-parallel-row").hidden = !vd || vd.readAhead === undefined;
+  $("app-vdisk-release-row").hidden = !vd || vd.readAhead === undefined;
   // Windows: read-only for now (no writing switch).
   $("app-vdisk-write-row").hidden = !vd || !vd.on || !!vd.unavailable || vd.writable === false;
   if (vd) {
@@ -3236,6 +3261,8 @@ async function renderDesktopApp() {
     if (vd.readAhead !== undefined) {
       const ra = $<HTMLInputElement>("app-vdisk-ahead");
       if (document.activeElement !== ra) ra.value = String(vd.readAhead);
+      const rl = $<HTMLInputElement>("app-vdisk-release");
+      if (document.activeElement !== rl) rl.value = String(vd.autoReleaseDays ?? 60);
       const pa = $<HTMLInputElement>("app-vdisk-parallel");
       if (document.activeElement !== pa) pa.value = String(vd.parallel ?? 8);
     }
@@ -3328,6 +3355,7 @@ function wireDesktopApp() {
       else void renderDesktopApp();
     });
   wholeIn("app-vdisk-ahead", 0, 32, (n) => void d.updates.settings({ vdiskReadAhead: n }).then(() => renderDesktopApp()));
+  wholeIn("app-vdisk-release", 0, 3650, (n) => void d.updates.settings({ vdiskAutoReleaseDays: n }).then(() => renderDesktopApp()));
   wholeIn("app-vdisk-parallel", 1, 64, (n) => void d.updates.settings({ vdiskParallel: n }).then(() => renderDesktopApp()));
   $<HTMLInputElement>("app-vdisk-share").onchange = (e) => void d.updates.settings({ vdiskShare: (e.currentTarget as HTMLInputElement).value }).then(() => renderDesktopApp());
   $<HTMLInputElement>("app-vdisk-mount").onchange = (e) => void d.updates.settings({ vdiskMountpoint: (e.currentTarget as HTMLInputElement).value }).then(() => renderDesktopApp());

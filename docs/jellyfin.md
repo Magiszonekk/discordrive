@@ -88,6 +88,13 @@ services:
   at once. A media server re-reading them at each start never waits for Discord for them.
 - The start and the index of a video you actually play (not one that was only scanned) are kept too, outside the cache
   limit (up to 2 GB for all videos), so playing it again starts at once even after the cache was filled by other files.
+- Freeing space: **Free space on this computer** in the menu of a file or a folder (in the app's window) frees everything
+  the disk keeps for it here: cached pieces, the kept start and index, the subtitles. Nothing is deleted from the
+  account, and the file reads again, fetching its pieces anew. Videos that were not **played** for 60 days (the
+  setting *Free videos not played for*, 0 = never) give their kept start and cached pieces back by themselves,
+  checked at start and every hour. "Played" means a program read on from the start of the file; a scan by a media
+  server (it reads the beginning and the end) does not count, so a library that is only scanned does not stay
+  "recently played".
 - Subtitles embedded in an MKV are spread over the whole file: extracting one reads most of it (measured: 64 % of
   a 640 MB file). Subtitles as separate `.ass` / `.srt` files next to the video are tiny.
 - Seeking in a video costs one piece (about 10 MB) and, at a cold start, a moment to get its link from Discord.

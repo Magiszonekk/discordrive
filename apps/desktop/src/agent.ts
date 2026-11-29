@@ -55,6 +55,8 @@ export interface VdiskConfig {
   parallel?: number;
   /** Bytes of kept starts and indexes of played files (pins) at most; the cache's own default when absent. */
   pinBytes?: number;
+  /** Videos not played for this many days give their kept start and cached fragments back (0 = never; default 60). */
+  autoReleaseDays?: number;
   /** The disk's log file (support). */
   logFile?: string;
   /** Linux, read-only disk: "all" or "group:<gid>" (see resolveShare); absent: only the owner reads it. */
@@ -67,6 +69,15 @@ export interface VdiskConfig {
 let disk: Vdisk | null = null;
 let diskWin: VdiskWin | null = null;
 let diskCache: FragDiskCache | null = null;
+const SWEEP_EVERY_MS = 60 * 60_000;
+let sweepTimer: ReturnType<typeof setInterval> | null = null;
+let autoReleaseDays = 60;
+/** The videos not played for `autoReleaseDays` days give their cached start / index back (0 = never). */
+function sweepDisk(now = Date.now()) {
+  if (!diskCache || autoReleaseDays <= 0) return;
+  const r = diskCache.releaseOlderThan(now - autoReleaseDays * 86_400_000, now);
+  if (r.versions) console.error(`vdisk: freed ${r.bytes} bytes of ${r.versions} video(s) not played for ${autoReleaseDays} days`);
+}
 const diskQueueRun = serialQueue((e) => {
   console.error(`agent: disk: ${String((e as Error)?.message ?? e)}`);
   state(`error: ${String((e as Error)?.message ?? e)}`);
@@ -80,6 +91,7 @@ function setVdisk(cfg: VdiskConfig | undefined) {
       diskCache.limit = cfg.cacheBytes;
       if (cfg.pinBytes !== undefined) diskCache.pinLimit = cfg.pinBytes;
     }
+    if (cfg.autoReleaseDays !== undefined) autoReleaseDays = cfg.autoReleaseDays;
     c.vdiskTune({ ...(cfg.readAhead !== undefined ? { readAheadMax: cfg.readAhead } : {}), ...(cfg.parallel !== undefined ? { parallel: cfg.parallel } : {}) });
     if (diskCache) diskCache.trim();
     if (cfg.windows) return setVdiskWin(c, cfg, cfg.windows);
@@ -103,6 +115,11 @@ function setVdisk(cfg: VdiskConfig | undefined) {
     for (let i = 0; i < 600 && !(await c.status()).signedIn; i++) await new Promise((r) => setTimeout(r, 500));
     diskCache ??= new FragDiskCache(cfg.cacheDir, cfg.cacheBytes);
     if (cfg.pinBytes !== undefined) diskCache.pinLimit = cfg.pinBytes;
+    const dc = diskCache;
+    c.vdiskReleaser = (versions) => versions.reduce((b, v) => b + dc.dropVersion(v), 0);
+    sweepDisk();
+    sweepTimer ??= setInterval(() => sweepDisk(), SWEEP_EVERY_MS);
+    sweepTimer.unref?.();
     disk = new Vdisk({ helper: cfg.helper, mountpoint: cfg.mountpoint, socket: cfg.socket, cache: diskCache, core: c as never, outbox: cfg.outbox, share: cfg.outbox ? undefined : cfg.share, log: (m) => console.error(m), onState: state, onQueue: diskQueue });
     try {
       await disk.start();

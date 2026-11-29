@@ -196,4 +196,54 @@ describe("fragment cache v2", () => {
     expect(c2.dropVersion("s2")).toBe(100);
     expect(c2.subBytes).toBe(100);
   });
+
+  it("last played is kept across a restart; the sweeper frees videos not played since the cutoff, not played-today or open ones", () => {
+    const d = mk();
+    const DAY = 86_400_000;
+    const t0 = Date.parse("2026-01-01T00:00:00Z");
+    const c = new FragDiskCache(d, 10_000);
+    for (const v of ["old", "new", "open", "scanned"]) {
+      c.set(`${v}:0`, bytes(100));
+      c.set(`${v}:1`, bytes(100));
+      c.pin(`${v}:0`);
+    }
+    c.markPlayed("old", t0 - 90 * DAY);
+    c.markPlayed("new", t0 - 5 * DAY);
+    c.markPlayed("open", t0 - 200 * DAY);
+    c.hold("open");
+    c.flush();
+    // "scanned": pins from before plays were recorded: no play on record.
+    expect(c.playedAt("old")).toBe(t0 - 90 * DAY);
+    expect(c.playedAt("scanned")).toBeNull();
+    const c2 = new FragDiskCache(d, 10_000);
+    expect(c2.playedAt("old")).toBe(t0 - 90 * DAY);
+    c2.hold("open");
+    const r = c2.releaseOlderThan(t0 - 60 * DAY, t0);
+    // Only "old" goes: "new" is recent, "open" is open, "scanned" gets a period of grace (now) and stays.
+    expect(r).toEqual({ versions: 1, bytes: 200 });
+    expect(c2.has("old:0") || c2.has("old:1")).toBe(false);
+    expect(c2.has("new:0") && c2.has("open:0") && c2.has("scanned:0") && c2.isPinned("scanned:0")).toBe(true);
+    expect(c2.playedAt("scanned")).toBe(t0);
+    // A month later "scanned" is old too.
+    expect(c2.releaseOlderThan(t0 + 100 * DAY - 60 * DAY, t0 + 100 * DAY).versions).toBeGreaterThanOrEqual(1);
+    expect(c2.has("scanned:0")).toBe(false);
+    // Dropping a version forgets its play.
+    expect(c2.playedAt("old")).toBeNull();
+  });
+
+  it("a play is noted at most every ten minutes and dropVersion tells the listeners", () => {
+    const c = new FragDiskCache(mk(), 10_000);
+    c.markPlayed("v", 1_000_000);
+    c.markPlayed("v", 1_000_000 + 60_000);
+    expect(c.playedAt("v")).toBe(1_000_000);
+    c.markPlayed("v", 1_000_000 + 11 * 60_000);
+    expect(c.playedAt("v")).toBe(1_000_000 + 11 * 60_000);
+    const gone: string[] = [];
+    c.onDrop.add((h) => gone.push(h));
+    c.set("v:0", bytes(10));
+    expect(c.versionBytes("v")).toBe(10);
+    c.dropVersion("v");
+    expect(gone).toEqual([FragDiskCache.versionHash("v")]);
+    expect(c.versionBytes("v")).toBe(0);
+  });
 });
