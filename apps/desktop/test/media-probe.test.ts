@@ -2,6 +2,7 @@
 // are worth keeping for a quick start: the first one always; for an MP4 whose index follows the media data, the
 // fragments of the index; for Matroska, the ones up to the first Cluster (an attached font) and the Cues.
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,7 +41,9 @@ describe.skipIf(!haveFfmpeg)("planPins on real files", () => {
   });
 
   it("MKV with a font attached and Cues at the end: the first fragments up to the Cluster, and the Cues", () => {
-    const font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    // An attachment of ~750 KB (a font's size; its content does not matter), made here: no system font is assumed.
+    const font = join(dir, "font.ttf");
+    writeFileSync(font, randomBytes(750 * 1024));
     const f = join(dir, "font.mkv");
     ff(...src, "-attach", font, "-metadata:s:t", "mimetype=application/x-truetype-font", f);
     const size = statSync(f).size;
