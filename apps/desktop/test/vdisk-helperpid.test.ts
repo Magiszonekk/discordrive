@@ -1,7 +1,7 @@
 // helpersFor finds the helper processes of a mount point by what they were started as: the file the disk was told to use
 // (any name: the release calls it ddn-fuse-linux-x64) or one named ddn-fuse*, serving exactly that mount point.
-import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, chmodSync, mkdtempSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -10,15 +10,10 @@ import { helpersFor } from "../src/vdisk.js";
 describe.skipIf(process.platform !== "linux")("helpersFor", () => {
   it("finds a process by the given helper path, by a ddn-fuse* name, and not by another name or another mount point", async () => {
     const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "ddn-hp-"));
-    const sleep = spawnSync("sh", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
-    const mk = (name: string) => {
-      const p = join(dir, name);
-      copyFileSync(sleep, p);
-      chmodSync(p, 0o755);
-      return p;
-    };
-    // `sleep` ignores its first argument as a mount point: argv[1] is the number of seconds, so the "mount point" is "30".
-    const kids = [mk("ddn-fuse"), mk("ddn-fuse-linux-x64"), mk("other-name")].map((p) => ({ p, c: spawn(p, ["30"], { stdio: "ignore" }) }));
+    // A process whose argv[0] is the given path and argv[1] a "mount point", with no copy of any binary (a runner's `sleep`
+    // may be a multi-call program that ends when renamed): bash's `exec -a`. `sleep 30` stays the mount point "30".
+    const mk = (name: string) => join(dir, name);
+    const kids = [mk("ddn-fuse"), mk("ddn-fuse-linux-x64"), mk("other-name")].map((p) => ({ p, c: spawn("bash", ["-c", 'exec -a "$0" sleep "$1"', p, "30"], { stdio: "ignore" }) }));
     await new Promise((r) => setTimeout(r, 200));
     const pid = (n: string) => kids.find((k) => k.p.endsWith(n))!.c.pid!;
     try {
