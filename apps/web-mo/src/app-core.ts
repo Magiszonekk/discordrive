@@ -2257,12 +2257,12 @@ export class AppCore {
     return (await this.c().readRangeForDisk(id, off, end, cache)).data;
   }
   /** What the disk's pins need to know about a file (see vdisk.ts): its version, sizes and first bytes. */
-  async vdiskInfo(id: string): Promise<{ versionId: string; size: number; chunkSize: number; chunkCount: number; head: Uint8Array | null } | null> {
+  async vdiskInfo(id: string): Promise<{ versionId: string; name: string; dir: string; size: number; chunkSize: number; chunkCount: number; head: Uint8Array | null } | null> {
     const n = this.c().store.getNode(id);
     if (!n || n.kind !== "file" || !n.content) return null;
     const { manifest } = await this.c().loadManifest(n.content.manifestRef);
     const head = await this.c().headOf(n.content.manifestRef).catch(() => null);
-    return { versionId: n.content.versionId, size: n.content.sizeBytes, chunkSize: manifest.chunkSizeBytes, chunkCount: manifest.chunks.length, head };
+    return { versionId: n.content.versionId, name: n.name, dir: n.parentId ?? "root", size: n.content.sizeBytes, chunkSize: manifest.chunkSizeBytes, chunkCount: manifest.chunks.length, head };
   }
   /** Fetch fragments into `cache` at read-ahead priority and wait for them (the disk keeps them: pins). */
   async vdiskFetch(id: string, indices: number[], cache: Map<string, Uint8Array>): Promise<void> {

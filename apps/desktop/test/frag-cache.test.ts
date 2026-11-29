@@ -160,4 +160,40 @@ describe("fragment cache v2", () => {
     c.set("big:0", bytes(500));
     expect(c.has("big:0")).toBe(false);
   });
+
+  it("subtitle pins have a budget of their own, apart from the videos' pins", async () => {
+    const d = mk();
+    const c = new FragDiskCache(d, 10_000);
+    c.pinLimit = 150;
+    c.subLimit = 250;
+    // Two video pins (200 > 150): the older goes back; subtitles (3 x 100 > 250) lose their oldest, videos' stay.
+    for (const k of ["m1:0", "m2:0", "s1:0", "s2:0", "s3:0"]) {
+      c.set(k, bytes(100));
+      await sleep(5);
+    }
+    c.pin("m1:0");
+    await sleep(5);
+    c.pin("m2:0");
+    await sleep(5);
+    expect(c.isPinned("m1:0")).toBe(false);
+    expect(c.isPinned("m2:0")).toBe(true);
+    c.pin("s1:0", "sub");
+    await sleep(5);
+    c.pin("s2:0", "sub");
+    await sleep(5);
+    c.pin("s3:0", "sub");
+    expect(c.isPinned("s1:0")).toBe(false);
+    expect(c.isPinned("s2:0") && c.isPinned("s3:0") && c.isPinned("m2:0")).toBe(true);
+    expect(c.subBytes).toBe(200);
+    expect(c.pinnedBytes).toBe(300);
+    expect(names(d).filter((n) => n.endsWith(".sub"))).toHaveLength(2);
+    expect(names(d).filter((n) => n.endsWith(".pin"))).toHaveLength(1);
+    // After a restart the kinds and their sizes are known again.
+    const c2 = new FragDiskCache(d, 10_000);
+    expect(c2.subBytes).toBe(200);
+    expect(c2.isPinned("s2:0") && c2.isPinned("m2:0")).toBe(true);
+    // dropVersion takes subtitle pins too.
+    expect(c2.dropVersion("s2")).toBe(100);
+    expect(c2.subBytes).toBe(100);
+  });
 });

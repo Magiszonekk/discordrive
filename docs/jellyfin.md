@@ -82,6 +82,12 @@ services:
   using real-time monitoring (it is not reliable on a FUSE disk).
 - Turn off library options that read whole files (video preview thumbnails / trickplay, chapter images, extracting
   embedded subtitles during a scan) for a library on this disk, or they download the library.
+- Subtitle files beside a video (`.ass`, `.ssa`, `.srt`, `.vtt`, `.sub`, `.idx`, `.sup`, up to 4 MB each) are kept whole
+  on this computer from the first time they are read, in a budget of their own (256 MB, outside the cache limit), and
+  when a video is played the files beside it whose names begin with its name (`Name.pl.srt`, `Name.eng.ass`) are fetched
+  at once. A media server re-reading them at each start never waits for Discord for them.
+- The start and the index of a video you actually play (not one that was only scanned) are kept too, outside the cache
+  limit (up to 2 GB for all videos), so playing it again starts at once even after the cache was filled by other files.
 - Subtitles embedded in an MKV are spread over the whole file: extracting one reads most of it (measured: 64 % of
   a 640 MB file). Subtitles as separate `.ass` / `.srt` files next to the video are tiny.
 - Seeking in a video costs one piece (about 10 MB) and, at a cold start, a moment to get its link from Discord.
