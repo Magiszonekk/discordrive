@@ -2270,6 +2270,30 @@ export class AppCore {
     if (!n || n.kind !== "file" || !n.content) return;
     await this.c().diskReader.fetchAll(n.content, indices, cache);
   }
+  /** Set by the desktop agent: frees the disk's cache of these file versions, returns the bytes freed. */
+  vdiskReleaser: ((versionIds: string[]) => number) | null = null;
+  /**
+   * Free what the disk keeps on this computer for a file or for every file under a folder: its cached fragments,
+   * its pinned start and index, its subtitles. Nothing is deleted from the account: the pieces are fetched again
+   * when something reads the file. Files open in the system are skipped by the next trim, not by this.
+   */
+  vdiskRelease(id: string, recursive = true): { files: number; bytes: number } {
+    const tree = this.c().store;
+    const versions: string[] = [];
+    const walk = (nid: string, depth: number) => {
+      const n = tree.getNode(nid === "root" ? ROOT_ID : nid);
+      if (!n || n.trashed) return;
+      if (n.kind === "file") {
+        if (n.content) versions.push(n.content.versionId);
+        return;
+      }
+      if (depth > 0 && !recursive) return;
+      for (const cid of tree.childIds(n.id)) walk(cid, depth + 1);
+    };
+    walk(id, 0);
+    const bytes = this.vdiskReleaser ? this.vdiskReleaser(versions) : 0;
+    return { files: versions.length, bytes };
+  }
   /** Fragments the disk may fetch at once and how far it reads ahead (the disk's settings; null keeps the value). */
   vdiskTune(o: { parallel?: number; readAheadMax?: number }): void {
     // Remembered: the account may not be open yet (the agent sets the disk up at start), and the client is

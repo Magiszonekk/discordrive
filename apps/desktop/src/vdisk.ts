@@ -120,6 +120,11 @@ class MemFront extends Map<string, Uint8Array> {
     private readonly keep = 4,
   ) {
     super();
+    // Freed on disk (the user freed the file, the sweeper): not served from memory any more either.
+    if (back instanceof FragDiskCache) back.onDrop.add((vh) => this.forgetVersion(vh));
+  }
+  private forgetVersion(vh: string) {
+    for (const k of [...this.mem.keys()]) if (FragDiskCache.versionHash(k.slice(0, k.lastIndexOf(":"))) === vh) this.mem.delete(k);
   }
   private hold(k: string, v: Uint8Array) {
     this.mem.delete(k);
@@ -147,6 +152,10 @@ class MemFront extends Map<string, Uint8Array> {
 const FRAG_FILE = /^([0-9a-f]{16})-(\d+)\.(frag|pin|sub)$/;
 /** The file's last-use time is written to disk at most this often (it only has to survive a restart roughly). */
 const TOUCH_EVERY_MS = 5 * 60_000;
+/** Where "last played" is kept (next to the fragments; it is not a fragment file, so the cache's scan skips it). */
+const PLAYED_FILE = "played.json";
+/** A play is noted at most this often per version. */
+const PLAYED_EVERY_MS = 10 * 60_000;
 
 interface FragMeta {
   /** Hash of the version ID (names the files; `dropVersion` finds a version's files by it). */
@@ -181,6 +190,12 @@ export class FragDiskCache extends Map<string, Uint8Array> {
   /** Bytes of subtitle files kept whole at most, a budget of their own (default 256 MiB). */
   subLimit = 256 * 1024 ** 2;
   private subUsed = 0;
+  /** When each version (by hash) was last PLAYED (a reader went on past its start: a scan does not count). */
+  private readonly played = new Map<string, number>();
+  private playedDirty = false;
+  private playedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Called with the hash of a version whose fragments were all dropped (PinKeeper forgets what it did for it). */
+  readonly onDrop = new Set<(versionHash: string) => void>();
   constructor(
     readonly dir: string,
     public limit: number,
@@ -206,8 +221,18 @@ export class FragDiskCache extends Map<string, Uint8Array> {
         /* gone */
       }
     }
+    try {
+      const j = JSON.parse(readFileSync(join(dir, PLAYED_FILE), "utf8")) as Record<string, unknown>;
+      for (const [k, t] of Object.entries(j)) if (/^[0-9a-f]{16}$/.test(k) && typeof t === "number" && Number.isFinite(t)) this.played.set(k, t);
+    } catch {
+      /* none yet */
+    }
     this.enforcePins();
     this.trim();
+  }
+  /** Hash of a version ID as it appears in the file names. */
+  static versionHash(versionId: string) {
+    return FragDiskCache.vh(versionId);
   }
   private static vh(versionId: string) {
     return createHash("sha256").update(versionId).digest("hex").slice(0, 16);
@@ -337,7 +362,9 @@ export class FragDiskCache extends Map<string, Uint8Array> {
   }
   /** Every fragment of this version, pins too (the version is gone, or the user frees it). Bytes freed. */
   dropVersion(versionId: string): number {
-    const vh = FragDiskCache.vh(versionId);
+    return this.dropHash(FragDiskCache.vh(versionId));
+  }
+  private dropHash(vh: string): number {
     let freed = 0;
     for (const [n, m] of [...this.meta]) {
       if (m.vh !== vh) continue;
@@ -345,7 +372,70 @@ export class FragDiskCache extends Map<string, Uint8Array> {
       this.forget(n, m);
       freed += m.size;
     }
+    if (this.played.delete(vh)) this.markPlayedDirty();
+    for (const f of this.onDrop) f(vh);
     return freed;
+  }
+  /** Bytes of this version in the cache now (pins included). */
+  versionBytes(versionId: string): number {
+    const vh = FragDiskCache.vh(versionId);
+    let b = 0;
+    for (const m of this.meta.values()) if (m.vh === vh) b += m.size;
+    return b;
+  }
+  /** A reader is playing this version (not scanning it): remembered, at most every 10 minutes, and kept across restarts. */
+  markPlayed(versionId: string, now = Date.now()) {
+    const vh = FragDiskCache.vh(versionId);
+    const was = this.played.get(vh);
+    if (was !== undefined && now - was < PLAYED_EVERY_MS) return;
+    this.played.set(vh, now);
+    this.markPlayedDirty();
+  }
+  /** When this version was last played (ms), or null. */
+  playedAt(versionId: string): number | null {
+    return this.played.get(FragDiskCache.vh(versionId)) ?? null;
+  }
+  private markPlayedDirty() {
+    this.playedDirty = true;
+    this.playedTimer ??= setTimeout(() => this.flush(), 5000);
+    this.playedTimer.unref?.();
+  }
+  /** Write "last played" to disk now (it is written a few seconds after a change otherwise). */
+  flush() {
+    if (this.playedTimer) clearTimeout(this.playedTimer);
+    this.playedTimer = null;
+    if (!this.playedDirty) return;
+    this.playedDirty = false;
+    try {
+      writeFileSync(join(this.dir, PLAYED_FILE), JSON.stringify(Object.fromEntries(this.played)), { mode: 0o600 });
+    } catch {
+      this.playedDirty = true;
+    }
+  }
+  /**
+   * Free the videos not played since `cutoff` (ms): every fragment of a version that has pins or a play on record,
+   * not played since, and not open now. A version with pins from before plays were recorded gets `now` as its play
+   * (a period of grace, not an instant release). Subtitle files go with their own version only. Returns what went.
+   */
+  releaseOlderThan(cutoff: number, now = Date.now()): { versions: number; bytes: number } {
+    const candidates = new Set<string>(this.played.keys());
+    for (const m of this.meta.values()) if (m.pinned && !m.sub) candidates.add(m.vh);
+    let versions = 0;
+    let bytes = 0;
+    for (const vh of candidates) {
+      if (this.held.has(vh)) continue;
+      let at = this.played.get(vh);
+      if (at === undefined) {
+        this.played.set(vh, now);
+        this.markPlayedDirty();
+        at = now;
+      }
+      if (at >= cutoff) continue;
+      const freed = this.dropHash(vh);
+      versions++;
+      bytes += freed;
+    }
+    return { versions, bytes };
   }
   /** Bytes in the cache now, pins included. */
   get bytes() {
@@ -375,6 +465,7 @@ export class FragDiskCache extends Map<string, Uint8Array> {
     rmSync(this.dir, { recursive: true, force: true });
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     this.meta.clear();
+    this.played.clear();
     this.used = 0;
     this.pinnedUsed = 0;
     this.subUsed = 0;
@@ -708,7 +799,15 @@ export class PinKeeper {
     private readonly core: VdiskCore,
     private readonly cache: FragDiskCache,
     private readonly log?: (m: string) => void,
-  ) {}
+  ) {
+    // A version whose fragments were freed (by hand, by the sweeper): what was done for it is forgotten, so a later
+    // play keeps its start again.
+    cache.onDrop.add((vh) => {
+      for (const set of [this.started, this.subsDone, this.siblingsDone]) for (const v of [...set]) if (FragDiskCache.versionHash(v) === vh) set.delete(v);
+      for (const v of [...this.seen.keys()]) if (FragDiskCache.versionHash(v) === vh) this.seen.delete(v);
+      this.pinned.forEach((_, v) => FragDiskCache.versionHash(v) === vh && this.pinned.delete(v));
+    });
+  }
   infoOf(id: string) {
     let p = this.info.get(id);
     if (!p) {
@@ -728,13 +827,17 @@ export class PinKeeper {
     if (SUB_EXT.test(i.name)) return void (await this.keepSubtitle(id, i));
     if (VIDEO_EXT.test(i.name)) void this.fetchSiblings(i).catch(() => {});
     if (i.chunkCount < 2) return;
-    if (this.started.has(i.versionId)) return;
     const seen = this.seen.get(i.versionId) ?? new Set<number>();
     for (let k = Math.floor(off / i.chunkSize); k <= Math.floor(end / i.chunkSize); k++) seen.add(k);
     this.seen.delete(i.versionId);
     this.seen.set(i.versionId, seen);
     while (this.seen.size > 512) this.seen.delete(this.seen.keys().next().value!);
+    // Played, not scanned: a scan reads the start and the end (two or three fragments at most), a play goes on
+    // from the start (0 and 1) or, resumed in the middle, reads three or more different fragments.
+    const played = (seen.has(0) && seen.has(1)) || seen.size >= 3;
+    if (played && VIDEO_EXT.test(i.name)) this.cache.markPlayed(i.versionId);
     if (!(seen.has(0) && seen.has(1))) return;
+    if (this.started.has(i.versionId)) return;
     this.started.add(i.versionId);
     const pp = planPins(i.head, i.size, i.chunkSize);
     // Only media a player starts (MP4 / MOV, Matroska / WebM): the start of an archive or a document is not worth

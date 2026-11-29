@@ -28,6 +28,7 @@ export const CORE_METHODS: Record<string, string[]> = {
   adminSetSignup: ["s"],
   adminLog: ["s?", "n?"],
   unfinishedUploads: [],
+  vdiskRelease: ["s", "b?"],
   forgetUnfinished: ["s"],
   setNetPrefs: ["o"],
   speedTest: ["o?"],
