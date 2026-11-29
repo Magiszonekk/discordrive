@@ -148,7 +148,8 @@ jobs:
       - name: Smoke test of the executable
         run: |
           # The executable of this system (the disk helper ddn-fuse-* is kept in the same folder).
-          exe=$(ls apps/cli/dist/ddn-linux-* apps/cli/dist/ddn-windows-* 2>/dev/null | grep -v '^apps/cli/dist/ddn-fuse' | head -1)
+          exe=$(find apps/cli/dist -maxdepth 1 -name 'ddn-*-*' ! -name 'ddn-fuse-*' | head -1)
+          test -n "$exe"
           "$exe" version
           DDN_BIN="$exe" npx tsx apps/cli/test/smoke.ts
 
@@ -169,7 +170,8 @@ jobs:
         timeout-minutes: 8
         run: |
           (command -v fusermount3 && test -e /dev/fuse) || .github/scripts/apt-get.sh install -y -qq fuse3
-          exe=$(ls apps/cli/dist/ddn-linux-* | grep -v '/ddn-fuse' | head -1)
+          exe=$(find apps/cli/dist -maxdepth 1 -name 'ddn-linux-*' ! -name 'ddn-fuse-*' | head -1)
+          test -n "$exe"
           cp "apps/cli/dist/ddn-fuse-${{ matrix.name }}" "$RUNNER_TEMP/ddn-fuse" && chmod +x "$RUNNER_TEMP/ddn-fuse"
           DDN_BIN="$exe" DDN_FUSE="$RUNNER_TEMP/ddn-fuse" npx tsx apps/cli/test/smoke-mount.ts
 
