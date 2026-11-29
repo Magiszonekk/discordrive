@@ -8,7 +8,11 @@
 // Protocol (one connection, one request at a time): request = u32 LE length + JSON; answer = u32 LE length
 // + JSON + u32 LE length + bytes (read data, else empty). JSON answers carry {"err":"ENOENT"|"EIO"|…} on
 // failure. Requests: {"op":"list","id"}, {"op":"stat","id"}, {"op":"read","id","off","len"},
-// {"op":"statfs"}. The root's id is "root". This first version is read-only.
+// {"op":"statfs"}. The root's id is "root". Read-only unless the agent gives an outbox.
+//
+// Sharing (read-only disk only): DDN_FUSE_SHARE=group:<gid> lets the members of that group read the disk
+// (other users get nothing; modes 0550 / 0440), DDN_FUSE_SHARE=all lets every local user (0555 / 0444).
+// Both mount with allow_other, which the system allows only with `user_allow_other` in /etc/fuse.conf.
 
 use fuser::{FileAttr, FileType, Filesystem, MountOption, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow};
 use serde::Deserialize;
@@ -21,6 +25,63 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TTL: Duration = Duration::from_secs(1);
 const ROOT: u64 = 1;
+/// The longest name Linux accepts in a directory entry (bytes); a longer one makes the kernel fail the whole listing.
+const NAME_MAX: usize = 255;
+
+/// Who besides the owner reads the disk (read-only disk only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Share {
+    /// The members of this group (modes 0550 / 0440).
+    Group(u32),
+    /// Every local user (modes 0555 / 0444).
+    All,
+}
+
+fn parse_share(v: &str) -> Option<Share> {
+    if v == "all" {
+        return Some(Share::All);
+    }
+    v.strip_prefix("group:").and_then(|g| g.parse::<u32>().ok()).map(Share::Group)
+}
+
+/// /etc/fuse.conf has the line `user_allow_other` (not commented out).
+fn user_allow_other() -> bool {
+    std::fs::read_to_string("/etc/fuse.conf").map(|t| conf_allows_other(&t)).unwrap_or(false)
+}
+
+fn conf_allows_other(text: &str) -> bool {
+    text.lines().any(|l| l.trim() == "user_allow_other")
+}
+
+/// 32-bit FNV-1a: a hash that stays the same across runs (the shortened names must not change).
+fn fnv32(s: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in s.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// A name the kernel can list: names over 255 bytes (the account allows 1024 characters; Japanese is 3 bytes
+/// each) become the start of the name + `~` + 8 hex digits of the node ID's hash + the extension (when it is
+/// short), cut on a character boundary. The same node always gets the same name.
+fn short_name(name: &str, id: &str) -> String {
+    if name.len() <= NAME_MAX {
+        return name.to_string();
+    }
+    let ext = match name.rfind('.') {
+        Some(i) if i > 0 && name.len() - i <= 16 => &name[i..],
+        _ => "",
+    };
+    let stem = &name[..name.len() - ext.len()];
+    let tag = format!("~{:08x}", fnv32(id));
+    let mut end = (NAME_MAX - tag.len() - ext.len()).min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{}{}", &stem[..end], tag, ext)
+}
 
 #[derive(Deserialize, Clone)]
 struct Entry {
@@ -113,6 +174,8 @@ struct Fs {
     next_fh: u64,
     /// The outbox directory (local copies of files written into the disk until they are uploaded).
     outbox: Option<std::path::PathBuf>,
+    /// Who besides the owner reads the disk (never together with an outbox).
+    share: Option<Share>,
 }
 
 struct Writing {
@@ -241,15 +304,20 @@ impl Fs {
             ctime: t,
             crtime: t,
             kind: if dir { FileType::Directory } else { FileType::RegularFile },
-            perm: match (dir, self.outbox.is_some()) {
-                (true, true) => 0o755,
-                (true, false) => 0o555,
-                (false, true) => 0o644,
-                (false, false) => 0o444,
+            perm: match (dir, self.outbox.is_some(), self.share) {
+                (true, true, _) => 0o755,
+                (true, false, Some(Share::Group(_))) => 0o550,
+                (true, false, _) => 0o555,
+                (false, true, _) => 0o644,
+                (false, false, Some(Share::Group(_))) => 0o440,
+                (false, false, _) => 0o444,
             },
             nlink: if dir { 2 } else { 1 },
             uid: self.uid,
-            gid: self.gid,
+            gid: match self.share {
+                Some(Share::Group(g)) => g,
+                _ => self.gid,
+            },
             rdev: 0,
             flags: 0,
             blksize: 1 << 20,
@@ -268,7 +336,15 @@ impl Fs {
         }
         let id = self.id(ino).ok_or(libc::ENOENT)?;
         let (v, _) = self.agent.call(json!({ "op": "list", "id": id }))?;
-        let l: Vec<Entry> = serde_json::from_value(v.get("entries").cloned().unwrap_or(json!([]))).map_err(|_| libc::EIO)?;
+        let mut l: Vec<Entry> = serde_json::from_value(v.get("entries").cloned().unwrap_or(json!([]))).map_err(|_| libc::EIO)?;
+        // A name over 255 bytes would fail the whole listing (EIO): shown shortened (writing keeps real names).
+        if self.outbox.is_none() {
+            for e in &mut l {
+                if e.name.len() > NAME_MAX {
+                    e.name = short_name(&e.name, &e.id);
+                }
+            }
+        }
         for e in &l {
             let i = self.ino(&e.id);
             self.attrs.insert(i, e.clone());
@@ -821,6 +897,27 @@ fn main() {
             None
         }
     };
+    // Sharing: read-only disks only (a writable one keeps the owner's files to the owner).
+    let share = match std::env::var("DDN_FUSE_SHARE") {
+        Ok(v) if !v.is_empty() => match parse_share(&v) {
+            Some(_) if std::env::var_os("DDN_FUSE_OUTBOX").is_some() => {
+                eprintln!("ddn-fuse: sharing needs the read-only disk");
+                std::process::exit(2);
+            }
+            Some(sh) => Some(sh),
+            None => {
+                eprintln!("ddn-fuse: DDN_FUSE_SHARE must be all or group:<gid>");
+                std::process::exit(2);
+            }
+        },
+        _ => None,
+    };
+    // allow_other is refused by fusermount3 for a user unless /etc/fuse.conf says `user_allow_other`: say so in
+    // words (exit 8) instead of the system's bare refusal.
+    if share.is_some() && unsafe { libc::geteuid() } != 0 && !user_allow_other() {
+        eprintln!("ddn-fuse: sharing needs the line `user_allow_other` in /etc/fuse.conf");
+        std::process::exit(8);
+    }
     let fs = Fs {
         agent: Agent { s, mountpoint: a[1].clone() },
         uid: unsafe { libc::getuid() },
@@ -837,11 +934,15 @@ fn main() {
         next_fh: 1,
         // Writable when the agent gives an outbox (DDN_FUSE_OUTBOX); read-only otherwise.
         outbox: std::env::var_os("DDN_FUSE_OUTBOX").map(std::path::PathBuf::from).filter(|p| p.is_dir()),
+        share,
     };
     let writable = std::env::var_os("DDN_FUSE_OUTBOX").is_some();
     let mut opts = vec![MountOption::FSName("discordrive".into()), MountOption::Subtype(std::env::var("DDN_FUSE_SUBTYPE").unwrap_or_else(|_| "discordrive".into())), MountOption::DefaultPermissions, MountOption::NoExec, MountOption::NoAtime];
     if !writable {
         opts.push(MountOption::RO);
+    }
+    if share.is_some() {
+        opts.push(MountOption::AllowOther);
     }
     let mut session = match fuser::Session::new(fs, &a[1], &opts) {
         Ok(s) => s,
@@ -915,5 +1016,44 @@ fn main() {
     if let Err(e) = session.run() {
         eprintln!("ddn-fuse: {e}");
         std::process::exit(6);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_names_fit_and_stay_the_same() {
+        let jp = format!("{}.mkv", "日本語のタイトル".repeat(20));
+        let n = short_name(&jp, "node-1");
+        assert!(n.len() <= NAME_MAX && n.ends_with(".mkv") && n.contains('~'));
+        assert_eq!(n, short_name(&jp, "node-1"));
+        assert_ne!(n, short_name(&jp, "node-2"));
+        // A name that fits is untouched; an extension that is too long is not kept; no extension at all.
+        assert_eq!(short_name("Odcinek 01 [1080p].mkv", "x"), "Odcinek 01 [1080p].mkv");
+        let long = "a".repeat(300);
+        assert!(short_name(&long, "x").len() <= NAME_MAX);
+        let odd = format!("{}.{}", "b".repeat(280), "c".repeat(40));
+        assert!(short_name(&odd, "x").len() <= NAME_MAX);
+        // The cut falls on a character boundary even when every character is 4 bytes.
+        let emoji = "😀".repeat(100);
+        assert!(short_name(&emoji, "x").len() <= NAME_MAX);
+    }
+
+    #[test]
+    fn fuse_conf_line() {
+        assert!(conf_allows_other("# x\nuser_allow_other\n"));
+        assert!(conf_allows_other("  user_allow_other  \n"));
+        assert!(!conf_allows_other("#user_allow_other\nmount_max = 1000\n"));
+        assert!(!conf_allows_other(""));
+    }
+
+    #[test]
+    fn share_values() {
+        assert_eq!(parse_share("all"), Some(Share::All));
+        assert_eq!(parse_share("group:1001"), Some(Share::Group(1001)));
+        assert_eq!(parse_share("group:jellyfin"), None);
+        assert_eq!(parse_share("everyone"), None);
     }
 }

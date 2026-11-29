@@ -51,6 +51,8 @@ export interface VdiskConfig {
   outbox?: string;
   /** The disk's log file (support). */
   logFile?: string;
+  /** Linux, read-only disk: "all" or "group:<gid>" (see resolveShare); absent: only the owner reads it. */
+  share?: string;
   /** Windows (Cloud Files): the sync root's icon and the app's version. */
   windows?: { icon: string; version: string; thumbDll?: string; thumbConfig?: string };
 }
@@ -76,7 +78,7 @@ function setVdisk(cfg: VdiskConfig | undefined) {
       return state("off");
     }
     // Read-only ↔ writable: mounted again with the other mode.
-    if (disk && disk.mounted() && (disk.opts.outbox ?? null) !== (cfg.outbox ?? null)) {
+    if (disk && disk.mounted() && ((disk.opts.outbox ?? null) !== (cfg.outbox ?? null) || disk.opts.mountpoint !== cfg.mountpoint || (disk.opts.share ?? null) !== (cfg.share ?? null))) {
       await disk.outbox?.idle().catch(() => {});
       await disk.stop().catch(() => {});
       disk = null;
@@ -87,7 +89,7 @@ function setVdisk(cfg: VdiskConfig | undefined) {
     // The account must be open (the tree from its index).
     for (let i = 0; i < 600 && !(await c.status()).signedIn; i++) await new Promise((r) => setTimeout(r, 500));
     diskCache ??= new FragDiskCache(cfg.cacheDir, cfg.cacheBytes);
-    disk = new Vdisk({ helper: cfg.helper, mountpoint: cfg.mountpoint, socket: cfg.socket, cache: diskCache, core: c as never, outbox: cfg.outbox, log: (m) => console.error(m), onState: state, onQueue: diskQueue });
+    disk = new Vdisk({ helper: cfg.helper, mountpoint: cfg.mountpoint, socket: cfg.socket, cache: diskCache, core: c as never, outbox: cfg.outbox, share: cfg.outbox ? undefined : cfg.share, log: (m) => console.error(m), onState: state, onQueue: diskQueue });
     try {
       await disk.start();
       state("mounted");

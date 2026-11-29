@@ -8,11 +8,11 @@
 // with a CSP; it may not navigate anywhere else (http(s) links open in the system browser), may not open
 // windows or <webview>s, and gets no permissions. IPC: one channel for the agent's port (sent only to the
 // app's own main frame), and a few invoke handlers that check the sender frame and every argument.
-import { Vdisk, VdiskWin } from "./vdisk.js";
+import { Vdisk, VdiskWin, resolveShare } from "./vdisk.js";
 import { app, BrowserWindow, Menu, clipboard, MessageChannelMain, Notification, Tray, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell, utilityProcess, type IpcMainInvokeEvent, type UtilityProcess } from "electron";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, normalize, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { ORIGIN, SCHEME, isAppUrl, staticPath as staticPathIn } from "./shell/paths.js";
 import { pathToFileURL } from "node:url";
 import { DISCORD_ORIGINS } from "@ddv4/metadata-client/node";
@@ -135,7 +135,11 @@ const VDISK_HELPER = () =>
 /** The disk exists on Linux (FUSE) and Windows (Cloud Files; read-only for now). */
 const VDISK_OS = process.platform === "linux" || VDISK_WIN;
 const vdiskUnavailable = () => (VDISK_WIN ? VdiskWin.unavailable(VDISK_HELPER()) : Vdisk.unavailable(VDISK_HELPER()));
-const VDISK_DIR = () => join(app.getPath("home"), "discordrive");
+const VDISK_DIR = () => (!VDISK_WIN && settings.vdiskMountpoint && isAbsolute(settings.vdiskMountpoint) ? settings.vdiskMountpoint : join(app.getPath("home"), "discordrive"));
+/** The sharing setting as the helper takes it; a group that does not exist leaves the disk unshared (and says why). */
+function vdiskShare(): { share?: string; error?: string } {
+  return VDISK_WIN || settings.vdiskWrite === true ? {} : resolveShare(settings.vdiskShare);
+}
 let vdiskState = "off";
 let vdiskQueue = { left: 0, done: 0, total: 0 };
 function vdiskInit(): Partial<AgentInit> {
@@ -168,6 +172,7 @@ function vdiskInit(): Partial<AgentInit> {
       socket: join(process.env.XDG_RUNTIME_DIR || join(DATA(), "run"), "discordrive", "fuse.sock"),
       cacheDir: join(process.env.XDG_CACHE_HOME || join(app.getPath("home"), ".cache"), "discordrive", "frags"),
       cacheBytes: settings.vdiskCacheBytes ?? 10 * 1024 ** 3,
+      ...(vdiskShare().share ? { share: vdiskShare().share } : {}),
       // Files written into the disk wait for their upload here (kept across restarts).
       ...(settings.vdiskWrite === true ? { outbox: join(DATA(), "vdisk-outbox") } : {}),
     },
@@ -538,7 +543,18 @@ function wireUpdates() {
   // Settings → Desktop app: update checks, autostart, downloads folder (a folder picked in the system dialog).
   ipcMain.handle("ddn:app-settings", (e, patch: unknown) => {
     fromApp(e);
-    const p = (patch && typeof patch === "object" ? patch : {}) as { checkUpdates?: unknown; autostart?: unknown; downloadsDir?: unknown; keyring?: unknown; vdisk?: unknown; vdiskCacheGb?: unknown; vdiskWrite?: unknown };
+    const p = (patch && typeof patch === "object" ? patch : {}) as { checkUpdates?: unknown; autostart?: unknown; downloadsDir?: unknown; keyring?: unknown; vdisk?: unknown; vdiskCacheGb?: unknown; vdiskWrite?: unknown; vdiskShare?: unknown; vdiskMountpoint?: unknown };
+    if (!VDISK_WIN && VDISK_OS && typeof p.vdiskShare === "string" && p.vdiskShare.trim() !== (settings.vdiskShare ?? "")) {
+      settings.vdiskShare = p.vdiskShare.trim() || undefined;
+      if (settings.vdisk === true) agent?.postMessage({ type: "vdisk", ...vdiskInit().vdisk! });
+    }
+    if (!VDISK_WIN && VDISK_OS && typeof p.vdiskMountpoint === "string" && p.vdiskMountpoint.trim() !== (settings.vdiskMountpoint ?? "")) {
+      const m = p.vdiskMountpoint.trim();
+      if (m === "" || (isAbsolute(m) && m.length < 1024 && m !== "/" && !m.includes("\0"))) {
+        settings.vdiskMountpoint = m || undefined;
+        if (settings.vdisk === true) agent?.postMessage({ type: "vdisk", ...vdiskInit().vdisk! });
+      }
+    }
     if (VDISK_OS && typeof p.vdisk === "boolean" && p.vdisk !== (settings.vdisk === true)) {
       settings.vdisk = p.vdisk;
       vdiskState = p.vdisk ? "mounting" : "off";
@@ -572,7 +588,7 @@ function wireUpdates() {
       keyring: settings.keyring,
       platform: process.platform,
       ...(VDISK_OS
-        ? { vdisk: { on: settings.vdisk === true, write: settings.vdiskWrite === true, writable: true, queue: vdiskQueue, cacheGb: Math.round((settings.vdiskCacheBytes ?? 10 * 1024 ** 3) / 1024 ** 3), mountpoint: VDISK_DIR(), unavailable: vdiskUnavailable(), state: vdiskState } }
+        ? { vdisk: { on: settings.vdisk === true, write: settings.vdiskWrite === true, writable: true, queue: vdiskQueue, cacheGb: Math.round((settings.vdiskCacheBytes ?? 10 * 1024 ** 3) / 1024 ** 3), mountpoint: VDISK_DIR(), ...(VDISK_WIN ? {} : { share: settings.vdiskShare ?? "", shareError: vdiskShare().error ?? null, customMount: !!settings.vdiskMountpoint }), unavailable: vdiskUnavailable(), state: vdiskState } }
         : {}),
     };
   });
