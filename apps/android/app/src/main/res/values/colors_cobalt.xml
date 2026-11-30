@@ -32,4 +32,12 @@
     <color name="cobalt_well">#EEF2F7</color>
     <color name="cobalt_field">#F6F8FB</color>
     <color name="cobalt_tile">#E9EDF2</color>
+    <!-- The timeline scrubber (ScrubberView). It sits on photos, not on the page, so it looks the same in both
+         modes (no values-night copy), like the copy-state badge: the scrim's blue-black carries it over light
+         photos, the light rim over dark ones. Held, the handle is the accent with a brighter rim. -->
+    <color name="cobalt_scrubber">#E6080B10</color>
+    <color name="cobalt_scrubber_rim">#8CFFFFFF</color>
+    <color name="cobalt_scrubber_track">#73080B10</color>
+    <color name="cobalt_scrubber_track_rim">#4DFFFFFF</color>
+    <color name="cobalt_scrubber_dim">#AEB6C0</color>
 </resources>
