@@ -23,6 +23,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import io.github.magiszonekk.discordrive.core.GalleryBackup
 import io.github.magiszonekk.discordrive.core.IndexReplica
+import io.github.magiszonekk.discordrive.core.TimelineScrub
 import kotlin.concurrent.thread
 
 /**
@@ -37,6 +38,7 @@ open class DdnActivity : AppCompatActivity() {
     private var session: DdnSession? = null
     private lateinit var list: RecyclerView
     private lateinit var swipe: SwipeRefreshLayout
+    private lateinit var scrubber: ScrubberView
     private lateinit var title: TextView
     private lateinit var status: TextView
     private lateinit var nav: BottomNavigationView
@@ -80,6 +82,8 @@ open class DdnActivity : AppCompatActivity() {
         data class Item(val c: IndexReplica.Child) : Row
     }
     private var rows: List<Row> = emptyList()
+    /** The open grid's scrubber map (days by position), null in lists without day headers. */
+    private var scrubMap: TimelineScrub? = null
 
     /**
      * Selection, as in Google Photos / Files by Google: a long press selects and starts it, taps add/remove,
@@ -202,7 +206,10 @@ open class DdnActivity : AppCompatActivity() {
         root.addView(backupBar)
         legendCard = legend(once = true).apply { visibility = View.GONE }
         root.addView(legendCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(pad, 0, pad, dp(8)) })
-        root.addView(swipe, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        // The grid with the timeline's scrubber over it (Gallery, albums).
+        scrubber = ScrubberView(this).apply { visibility = View.GONE }
+        val gridHost = FrameLayout(this).apply { addView(swipe, FrameLayout.LayoutParams(-1, -1)); addView(scrubber, FrameLayout.LayoutParams(-1, -1)) }
+        root.addView(gridHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(nav)
         setContentView(root)
         Insets.apply(root)
@@ -401,6 +408,7 @@ open class DdnActivity : AppCompatActivity() {
 
     private fun showList(s: DdnSession, items: List<IndexReplica.Child>) {
         gridKey = null
+        scrubber.detach()
         rows = items.map { Row.Item(it) }
         keepSelection()
         list.layoutManager = LinearLayoutManager(this)
@@ -492,6 +500,23 @@ open class DdnActivity : AppCompatActivity() {
         return out
     }
 
+    /** Where the day headers are in the open grid: the scrubber's map (null: nothing to scrub). */
+    private fun scrubMap(rows: List<Row>, cols: Int): TimelineScrub? {
+        val at = ArrayList<Int>(); val day = ArrayList<Long>()
+        rows.forEachIndexed { i, r -> if (r is Row.Head) { at += i; day += r.key } }
+        // One day (or none) is not a timeline: there is nowhere to jump, so no handle at all.
+        if (at.size < 2) return null
+        val rowHeight = dp(92)
+        val onScreen = maxOf(1, (resources.displayMetrics.heightPixels * 2 / 3) / rowHeight)
+        return TimelineScrub(at.toIntArray(), day.toLongArray(), rows.size, cols, onScreen)
+    }
+
+    /** "lis 2024": the month of the row at `position`, for the scrubber's bubble ("Bez daty" for the group without a date). */
+    private fun monthLabel(map: TimelineScrub, position: Int): String {
+        val m = map.monthAt(position) ?: return getString(R.string.ddn_no_date)
+        return java.time.format.DateTimeFormatter.ofPattern("LLL yyyy", java.util.Locale.getDefault()).format(java.time.YearMonth.of(m.year, m.month))
+    }
+
     /** The items under a day header (up to the next one). */
     private fun dayItems(headAt: Int): List<Int> {
         val out = ArrayList<Int>()
@@ -512,6 +537,9 @@ open class DdnActivity : AppCompatActivity() {
         gridKey = key
         val cols = maxOf(3, resources.displayMetrics.widthPixels / dp(120))
         val cell = resources.displayMetrics.widthPixels / cols
+        val map = scrubMap(rows, cols)
+        scrubMap = map
+        if (map == null) scrubber.detach() else scrubber.attach(list, map) { monthLabel(map, it) }
         list.layoutManager = GridLayoutManager(this, cols).apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() { override fun getSpanSize(position: Int) = if (rows.getOrNull(position) is Row.Head) cols else 1 }
         }
@@ -661,6 +689,7 @@ open class DdnActivity : AppCompatActivity() {
         crumbs.visibility = if (!selecting && !gallery && !albumsTab && path.size > 1) View.VISIBLE else View.GONE
         nav.visibility = if (selecting) View.GONE else View.VISIBLE
         swipe.isEnabled = !selecting
+        scrubber.bypass(selecting)
         // The number alone, as in Google Photos ("Zaznaczono: 22" did not fit next to four icons); the full
         // phrase for TalkBack.
         selCount.text = selected.size.toString()
@@ -776,6 +805,7 @@ open class DdnActivity : AppCompatActivity() {
         // The album list has no selection (long press = the album's menu).
         endSelection()
         gridKey = null
+        scrubber.detach()
         rows = emptyList()
         val locked = DdnPrivate.all(this)
         // Private ones last (as in the phone gallery), the rest newest first.
@@ -1174,6 +1204,18 @@ open class DdnActivity : AppCompatActivity() {
     internal fun positionOfItemForTest(n: Int): Int = rows.withIndex().filter { it.value is Row.Item }.getOrNull(n)?.index ?: -1
     internal fun idOfNameForTest(name: String): String? = itemsNow().firstOrNull { it.name == name }?.id
     internal fun positionOfNameForTest(name: String): Int = rows.indexOfFirst { (it as? Row.Item)?.c?.name == name }
+    internal fun scrubberVisibleForTest(): Boolean = scrubber.visibility == View.VISIBLE
+    internal fun scrollGridForTest(position: Int) { (list.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(position, 0) }
+    internal fun takeForTest() = scrubber.takeForTest()
+    /** The finger is on the scrubber's handle at `fraction` of the bar (0 top … 1 bottom), still down. */
+    internal fun scrubDragForTest(fraction: Float) = scrubber.dragForTest(fraction)
+    internal fun scrubReleaseForTest() = scrubber.releaseForTest()
+    internal fun scrubBubbleForTest(): String = scrubber.bubbleText()
+    internal fun scrubTargetForTest(): Int = scrubber.targetPosition
+    internal fun firstVisibleForTest(): Int = (list.layoutManager as? GridLayoutManager)?.findFirstVisibleItemPosition() ?: -1
+    /** The month label the bubble shows for the row at `position`. */
+    internal fun monthLabelForTest(position: Int): String = scrubMap?.let { monthLabel(it, position) } ?: ""
+    internal fun rowCountForTest(): Int = rows.size
     internal fun headPositionsForTest(): List<Int> = rows.withIndex().filter { it.value is Row.Head }.map { it.index }
     internal fun longPressForTest(position: Int) { startSelection(position); dragging = false }
     /** A tap on the item at `position` (selecting: adds / removes it). */
