@@ -375,6 +375,19 @@ class BrowseUiTest {
         var first = -1
         s.onActivity { a -> heads = a.headPositionsForTest(); first = a.positionOfItemForTest(0) }
         r["selDayHeaders"] = heads.isNotEmpty() && heads[0] == 0 && first == 1
+        // The timeline's scrubber is on the Gallery's grid (the real one: day headers from the account's photos);
+        // a drag to the bottom of the bar goes to the last day, to the top to the first, the bubble names a month.
+        var scrubOk = false
+        s.onActivity { x -> scrubOk = x.scrubberVisibleForTest() }
+        r["scrubberOnGallery"] = scrubOk && waitUntil(10_000) { var ok = false; s.onActivity { x -> ok = x.rowCountForTest() > 0 }; ok }
+        var lastDay = -1
+        s.onActivity { x -> x.scrubDragForTest(1f); lastDay = x.scrubTargetForTest() }
+        r["scrubberDragBottom"] = lastDay == heads.last()
+        var bubble = ""
+        s.onActivity { x -> bubble = x.scrubBubbleForTest(); x.scrubDragForTest(0f) }
+        var topDay = -1
+        s.onActivity { x -> topDay = x.scrubTargetForTest(); x.scrubReleaseForTest() }
+        r["scrubberDragTop"] = topDay == 0 && bubble.isNotEmpty()
         s.onActivity { a -> a.longPressForTest(first) }
         var ok = false
         s.onActivity { a -> ok = a.selectingForTest() && a.selectedForTest().size == 1 && a.selectionBarForTest() && a.selectionTitleForTest() == a.getString(R.string.selection_count, 1) }
