@@ -33,6 +33,8 @@ class ZoomableImageView @JvmOverloads constructor(context: Context, attrs: Attri
     /** 0: not decided yet, 1: this touch is a vertical drag, -1: it is not (a horizontal swipe, a pan, a pinch). */
     private var vMode = 0
     private var vDy = 0f
+    private var vDownX = 0f
+    private var vDownY = 0f
     private var tracker: VelocityTracker? = null
 
     /**
@@ -88,13 +90,15 @@ class ZoomableImageView @JvmOverloads constructor(context: Context, attrs: Attri
                 // not zoomed → a vertical drag is the viewer's (close / Info), the rest is the pager's swipe (in fill
                 // mode the image sticks out on one axis even at base scale, so panning is always ours)
                 if (!fillViewport && relativeScale() <= 1.01f) {
-                    val down = e1 ?: return false
+                    // The distance since the finger went DOWN, not since the previous event (onScroll's e1 is the
+                    // previous event): a step would move the photo back to the start every frame and it would
+                    // jitter between two places.
                     if (vMode == 0) {
-                        vMode = if (onVerticalDrag != null && Math.abs(e2.y - down.y) > Math.abs(e2.x - down.x) * 1.3f) 1 else -1
+                        vMode = if (onVerticalDrag != null && Math.abs(e2.y - vDownY) > Math.abs(e2.x - vDownX) * 1.3f) 1 else -1
                         if (vMode == 1) parent?.requestDisallowInterceptTouchEvent(true)
                     }
                     if (vMode != 1) return false
-                    vDy = e2.y - down.y
+                    vDy = e2.y - vDownY
                     onVerticalDrag?.invoke(vDy)
                     return true
                 }
@@ -135,6 +139,7 @@ class ZoomableImageView @JvmOverloads constructor(context: Context, attrs: Attri
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 vMode = 0; vDy = 0f
+                vDownX = event.x; vDownY = event.y
                 tracker?.recycle(); tracker = VelocityTracker.obtain()
                 if (relativeScale() > 1.01f) parent?.requestDisallowInterceptTouchEvent(true)
             }

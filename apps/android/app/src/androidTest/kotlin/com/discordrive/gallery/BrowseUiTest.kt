@@ -556,7 +556,36 @@ class BrowseUiTest {
             // A short pull down goes back (the viewer stays), a long one closes it.
             drag(0f, h * 0.02f)
             r["dragShortStays"] = on { !it.isFinishing } && waitUntil(3_000) { on { it.pageImageForTest()!!.translationY == 0f } }
+            // A rotation keeps the page and an open sheet (the intent still points at the first photo: N148-c).
+            fun turn(deg: Int) = inst.uiAutomation.setRotation(deg)
+            drag(0f, -h * 0.4f)
+            r["dragUpOpensInfo2"] = waitUntil(5_000) { on { it.sheetOpenForTest() } }
+            turn(android.app.UiAutomation.ROTATION_FREEZE_90)
+            r["rotateKeepsSheet"] = waitUntil(10_000) { on { it.sheetOpenForTest() && it.pageForTest() == 0 } }
+            turn(android.app.UiAutomation.ROTATION_UNFREEZE)
+            r["rotateBackKeepsSheet"] = waitUntil(10_000) { on { it.sheetOpenForTest() && it.pageForTest() == 0 } }
             drag(0f, h * 0.4f)
+            r["dragDownClosesSheet2"] = waitUntil(5_000) { on { it.sheetClosedForTest() } } && on { !it.isFinishing }
+            // A slow drag (24 steps, as a finger, not a flick) moves the photo one way and closes on release (N148-a).
+            var mono = true
+            var lastY = 0f
+            val t0 = android.os.SystemClock.uptimeMillis()
+            var ts = t0
+            fun slowStep(action: Int, y: Float) {
+                val e = MotionEvent.obtain(t0, ts, action, w / 2f, y, 0)
+                v.onActivity { a -> a.pageImageForTest()!!.dispatchTouchEvent(e) }
+                e.recycle(); ts += 30
+            }
+            slowStep(MotionEvent.ACTION_DOWN, h / 2f)
+            for (k in 1..24) {
+                slowStep(MotionEvent.ACTION_MOVE, h / 2f + h * 0.4f * k / 24)
+                Thread.sleep(30)
+                val y = on { it.pageImageForTest()!!.translationY }
+                if (y < lastY - 0.5f) mono = false
+                lastY = y
+            }
+            r["dragSlowMonotonic"] = mono && lastY > h * 0.3f
+            slowStep(MotionEvent.ACTION_UP, h / 2f + h * 0.4f)
             r["dragDownCloses"] = waitUntil(5_000) { on { it.isFinishing } }
         }
     }

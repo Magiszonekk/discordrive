@@ -75,6 +75,8 @@ class DdnViewerActivity : AppCompatActivity() {
     private var sheetOpen = false
     private var sheetFor: String? = null
     private var sheetAnim: android.animation.ValueAnimator? = null
+    /** A finger is dragging the photo right now (the drag takes the position over from any running animation). */
+    private var dragOn = false
     private lateinit var sheetShade: View
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,7 +85,10 @@ class DdnViewerActivity : AppCompatActivity() {
         ui = CobaltUi(this)
         items = pending ?: emptyList()
         val id = intent.getStringExtra("id")
-        val start = items.indexOfFirst { it.id == id }.coerceAtLeast(0)
+        // A rotation (or any recreation) keeps the page and the open sheet: the intent still points at the first
+        // photo, so without this the viewer would jump back to it.
+        val savedPage = savedInstanceState?.getInt(STATE_PAGE, -1) ?: -1
+        val start = if (savedPage in items.indices) savedPage else items.indexOfFirst { it.id == id }.coerceAtLeast(0)
         val root = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
         pager = ViewPager2(this).apply { offscreenPageLimit = 1 }
         pages = Pages()
@@ -149,7 +154,20 @@ class DdnViewerActivity : AppCompatActivity() {
         if (items.isEmpty()) return finish()
         pager.setCurrentItem(start, false)
         title(start)
+        if (savedInstanceState?.getBoolean(STATE_SHEET, false) == true) {
+            sheetOpen = true
+            sheetBack.isEnabled = true
+            pager.isUserInputEnabled = false
+            setSheet(1f)
+            loadSheet()
+        }
         setChrome(true)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(STATE_PAGE, pager.currentItem)
+        outState.putBoolean(STATE_SHEET, sheetOpen)
+        super.onSaveInstanceState(outState)
     }
 
     // ── the Info sheet and the vertical drag of a photo ──
@@ -267,12 +285,20 @@ class DdnViewerActivity : AppCompatActivity() {
     private fun dragPage(dy: Float) {
         if (chromeOn) setChrome(false)
         sheetAnim?.cancel()
+        // A drag that starts while the photo is still animating back (or down) must take over: the animator would
+        // keep writing its own position every frame and the photo would jitter between the two.
+        if (!dragOn) {
+            dragOn = true
+            pageImg()?.animate()?.cancel()
+            pager.animate().cancel()
+        }
         if (sheetOpen) { setSheet(1f - (maxOf(dy, 0f) / sheetH).coerceIn(0f, 1f)); return }
         if (dy >= 0f) { setSheet(0f); dismissLook(dy) }
         else { dismissLook(0f); loadSheet(); setSheet((-dy / (sheetH * 0.8f)).coerceIn(0f, 1f)) }
     }
 
     private fun endDrag(dy: Float, vy: Float) {
+        dragOn = false
         val fling = dp(500)
         when {
             sheetOpen -> if (dy > 0f && (dy > sheetH * 0.3f || vy > fling)) closeSheet() else openSheet()
@@ -903,6 +929,9 @@ class DdnViewerActivity : AppCompatActivity() {
     companion object {
         /** The height of the soft fade above the Info sheet's edge. */
         private const val SHADE_DP = 28
+        /** Saved state: the page shown and whether the Info sheet was open (a rotation keeps both). */
+        private const val STATE_PAGE = "ddn-viewer-page"
+        private const val STATE_SHEET = "ddn-viewer-sheet"
         /** What a move did, in words: "noop" = it was already there (no other device is to blame). */
         fun moveOutcome(c: android.content.Context, outcome: String, done: String): String = when (outcome) {
             "applied" -> done
