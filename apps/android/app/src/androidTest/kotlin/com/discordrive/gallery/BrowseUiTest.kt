@@ -505,6 +505,92 @@ class BrowseUiTest {
     }
 
     /**
+     * The viewer's vertical drag on a photo at 1x: up slides the Info sheet in (the lines of Info, the same photo),
+     * down with the sheet open pushes it out, down on the bare photo closes the viewer; a zoomed photo pans (neither),
+     * a horizontal drag stays the page swipe.
+     */
+    private fun viewerDrag(r: LinkedHashMap<String, Boolean>) {
+        val s = DdnSession.get(ctx)!!
+        val list = s.albumMedia("fold-0000000001").sortedBy { if (it.name.endsWith(".jpg")) 0 else 1 }
+        val photo = list.first { it.name.endsWith(".jpg") }
+        DdnViewerActivity.pending = list
+        ActivityScenario.launch<DdnViewerActivity>(Intent(ctx, DdnViewerActivity::class.java).putExtra("id", photo.id)).use { v ->
+            fun <T> on(f: (DdnViewerActivity) -> T): T { var x: T? = null; v.onActivity { a -> x = f(a) }; @Suppress("UNCHECKED_CAST") return x as T }
+            /** A finger down, moved by (dx, dy) in ten steps, up: on the page's photo. */
+            fun drag(dx: Float, dy: Float) {
+                val t0 = android.os.SystemClock.uptimeMillis()
+                var t = t0
+                fun send(action: Int, x: Float, y: Float) {
+                    val e = MotionEvent.obtain(t0, t, action, x, y, 0)
+                    v.onActivity { a -> a.pageImageForTest()!!.dispatchTouchEvent(e) }
+                    e.recycle(); t += 16
+                }
+                var cx = 0f; var cy = 0f
+                v.onActivity { a -> val i = a.pageImageForTest()!!; cx = i.width / 2f; cy = i.height / 2f }
+                send(MotionEvent.ACTION_DOWN, cx, cy)
+                for (k in 1..10) { send(MotionEvent.ACTION_MOVE, cx + dx * k / 10, cy + dy * k / 10); Thread.sleep(16) }
+                send(MotionEvent.ACTION_UP, cx + dx, cy + dy)
+            }
+            r["dragStart"] = waitUntil { on { it.pageImageForTest() != null && it.pageImageForTest()!!.width > 0 && it.hasPictureForTest() } }
+            val h = on { it.window.decorView.height }.toFloat()
+            val w = on { it.window.decorView.width }.toFloat()
+            // Up: the Info sheet, with where the photo is and its size; the page stays the same.
+            drag(0f, -h * 0.4f)
+            r["dragUpOpensInfo"] = waitUntil(5_000) { on { it.sheetOpenForTest() } }
+            r["dragUpInfoLines"] = waitUntil(15_000) { on { it.sheetTextForTest() }.let { t -> t.contains(ctx.getString(R.string.ddn_info_size, "").trimEnd()) && t.contains(ctx.getString(R.string.ddn_info_where, "").trimEnd()) } }
+            r["dragUpSamePage"] = on { it.pageForTest() == 0 && it.titleForTest() == photo.name && it.pageImageForTest() != null }
+            shot("4c-viewer-info-sheet")
+            // Down with the sheet open: it goes out, the viewer stays.
+            drag(0f, h * 0.4f)
+            r["dragDownClosesSheet"] = waitUntil(5_000) { on { it.sheetClosedForTest() } } && on { !it.isFinishing }
+            // A horizontal drag is the page swipe, not the Info sheet, not the close.
+            drag(-w * 0.1f, 0f)
+            r["dragSideNoSheet"] = on { it.sheetClosedForTest() && !it.isFinishing }
+            // Zoomed: a vertical drag pans the photo (no sheet, no close).
+            on { it.pageImageForTest()!!.zoomForTest() }
+            drag(0f, -h * 0.4f)
+            r["dragZoomedPans"] = on { it.sheetClosedForTest() && !it.isFinishing && it.pageImageForTest()!!.zoomNowForTest() > 1.5f }
+            drag(0f, h * 0.4f)
+            r["dragZoomedDownStays"] = on { it.sheetClosedForTest() && !it.isFinishing }
+            on { it.pageImageForTest()!!.unzoomForTest() }
+            // A short pull down goes back (the viewer stays), a long one closes it.
+            drag(0f, h * 0.02f)
+            r["dragShortStays"] = on { !it.isFinishing } && waitUntil(3_000) { on { it.pageImageForTest()!!.translationY == 0f } }
+            // A rotation keeps the page and an open sheet (the intent still points at the first photo: N148-c).
+            fun turn(deg: Int) = inst.uiAutomation.setRotation(deg)
+            drag(0f, -h * 0.4f)
+            r["dragUpOpensInfo2"] = waitUntil(5_000) { on { it.sheetOpenForTest() } }
+            turn(android.app.UiAutomation.ROTATION_FREEZE_90)
+            r["rotateKeepsSheet"] = waitUntil(10_000) { on { it.sheetOpenForTest() && it.pageForTest() == 0 } }
+            turn(android.app.UiAutomation.ROTATION_UNFREEZE)
+            r["rotateBackKeepsSheet"] = waitUntil(10_000) { on { it.sheetOpenForTest() && it.pageForTest() == 0 } }
+            drag(0f, h * 0.4f)
+            r["dragDownClosesSheet2"] = waitUntil(5_000) { on { it.sheetClosedForTest() } } && on { !it.isFinishing }
+            // A slow drag (24 steps, as a finger, not a flick) moves the photo one way and closes on release (N148-a).
+            var mono = true
+            var lastY = 0f
+            val t0 = android.os.SystemClock.uptimeMillis()
+            var ts = t0
+            fun slowStep(action: Int, y: Float) {
+                val e = MotionEvent.obtain(t0, ts, action, w / 2f, y, 0)
+                v.onActivity { a -> a.pageImageForTest()!!.dispatchTouchEvent(e) }
+                e.recycle(); ts += 30
+            }
+            slowStep(MotionEvent.ACTION_DOWN, h / 2f)
+            for (k in 1..24) {
+                slowStep(MotionEvent.ACTION_MOVE, h / 2f + h * 0.4f * k / 24)
+                Thread.sleep(30)
+                val y = on { it.pageImageForTest()!!.translationY }
+                if (y < lastY - 0.5f) mono = false
+                lastY = y
+            }
+            r["dragSlowMonotonic"] = mono && lastY > h * 0.3f
+            slowStep(MotionEvent.ACTION_UP, h / 2f + h * 0.4f)
+            r["dragDownCloses"] = waitUntil(5_000) { on { it.isFinishing } }
+        }
+    }
+
+    /**
      * Selection in Files (as in Files by Google): long press + taps add and remove, a drag after the long press
      * selects the range (and shrinks it when going back), "Select all", Back ends the selection.
      */
@@ -1230,6 +1316,7 @@ class BrowseUiTest {
         }
         filesSelection(r)
         viewer(r)
+        viewerDrag(r)
         albums(r)
         // Upload from the phone (PR 4): a file shared into the queue and a photo of the camera folder copied
         // automatically, both through the background job (WorkManager, as in the app); the TS device downloads

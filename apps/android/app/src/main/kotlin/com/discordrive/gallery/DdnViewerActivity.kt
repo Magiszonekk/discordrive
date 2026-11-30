@@ -42,7 +42,9 @@ import kotlin.concurrent.thread
  * with Media3 reading fragments on demand (a page swiped away stops it). The top bar (back, name, Download,
  * Share, ⋮) hides by itself after a few seconds together with the system bars; a tap brings it back. Under ⋮:
  * Edit (photos), Info, Set as wallpaper (photos), Move to an album / to the Drive / to the Gallery, Move to the
- * Safe, Show in folder, Delete (to the trash, asked first).
+ * Safe, Show in folder, Delete (to the trash, asked first). A photo that is not zoomed follows a vertical drag: down
+ * closes the viewer (the photo shrinks and fades as it goes), up slides the Info sheet in from the bottom (the same
+ * Info as under ⋮, no reload of the photo); a horizontal drag is the page swipe and a zoomed photo pans.
  */
 class DdnViewerActivity : AppCompatActivity() {
     private val main = Handler(Looper.getMainLooper())
@@ -64,13 +66,29 @@ class DdnViewerActivity : AppCompatActivity() {
     private var fullAt = -1
     private var navInset = 0
 
+    // The Info sheet (a drag up, or Info under ⋮): fixed height, slides over the bottom of the page.
+    private lateinit var sheet: LinearLayout
+    private lateinit var sheetBody: LinearLayout
+    private lateinit var sheetBack: androidx.activity.OnBackPressedCallback
+    private var sheetH = 0
+    private var sheetP = 0f
+    private var sheetOpen = false
+    private var sheetFor: String? = null
+    private var sheetAnim: android.animation.ValueAnimator? = null
+    /** A finger is dragging the photo right now (the drag takes the position over from any running animation). */
+    private var dragOn = false
+    private lateinit var sheetShade: View
+
     override fun onCreate(savedInstanceState: Bundle?) {
         CobaltUi.theme(this)
         super.onCreate(savedInstanceState)
         ui = CobaltUi(this)
         items = pending ?: emptyList()
         val id = intent.getStringExtra("id")
-        val start = items.indexOfFirst { it.id == id }.coerceAtLeast(0)
+        // A rotation (or any recreation) keeps the page and the open sheet: the intent still points at the first
+        // photo, so without this the viewer would jump back to it.
+        val savedPage = savedInstanceState?.getInt(STATE_PAGE, -1) ?: -1
+        val start = if (savedPage in items.indices) savedPage else items.indexOfFirst { it.id == id }.coerceAtLeast(0)
         val root = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
         pager = ViewPager2(this).apply { offscreenPageLimit = 1 }
         pages = Pages()
@@ -105,6 +123,7 @@ class DdnViewerActivity : AppCompatActivity() {
         }
         progress = com.google.android.material.progressindicator.LinearProgressIndicator(this).apply { visibility = View.GONE; max = 1000 }
         root.addView(top, FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        buildSheet(root)
         root.addView(progress, FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         setContentView(root)
         // Under the system bars on every Android version (before 15 the status bar kept the light theme's
@@ -124,6 +143,7 @@ class DdnViewerActivity : AppCompatActivity() {
             val b = ins.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
             top.setPadding(dp(4) + b.left, dp(4) + b.top, dp(4) + b.right, dp(20))
             progress.setPadding(b.left, 0, b.right, b.bottom)
+            sheet.setPadding(dp(20) + b.left, 0, dp(20) + b.right, b.bottom + dp(16))
             navInset = b.bottom
             (active?.box?.getChildAt(1) as? PlayerView)?.setPadding(0, 0, 0, navInset)
             ins
@@ -134,8 +154,264 @@ class DdnViewerActivity : AppCompatActivity() {
         if (items.isEmpty()) return finish()
         pager.setCurrentItem(start, false)
         title(start)
+        if (savedInstanceState?.getBoolean(STATE_SHEET, false) == true) {
+            sheetOpen = true
+            sheetBack.isEnabled = true
+            pager.isUserInputEnabled = false
+            setSheet(1f)
+            loadSheet()
+        }
         setChrome(true)
     }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(STATE_PAGE, pager.currentItem)
+        outState.putBoolean(STATE_SHEET, sheetOpen)
+        super.onSaveInstanceState(outState)
+    }
+
+    // ── the Info sheet and the vertical drag of a photo ──
+
+    private fun buildSheet(root: FrameLayout) {
+        sheetH = (resources.displayMetrics.heightPixels * 0.55f).toInt()
+        // Under the sheet's edge: a soft fade lifts it off the photo (a shadow is lost on a dark picture). It takes no
+        // touch: a tap on the photo above still closes the sheet.
+        sheetShade = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(getColor(R.color.cobalt_sheet_shade) and 0x00FFFFFF, getColor(R.color.cobalt_sheet_shade)))
+            visibility = View.INVISIBLE
+        }
+        root.addView(sheetShade, FrameLayout.LayoutParams(-1, dp(SHADE_DP), Gravity.BOTTOM).apply { bottomMargin = sheetH })
+        val handle = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(getColor(R.color.cobalt_muted)); cornerRadius = dp(2).toFloat() }
+            alpha = 0.5f
+        }
+        val title = TextView(this).apply {
+            androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_BarTitle)
+            text = getString(R.string.ddn_info)
+            isAccessibilityHeading = true
+        }
+        // The head is the part to pull down with a finger (the body scrolls); a hairline closes it.
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+            addView(handle, LinearLayout.LayoutParams(dp(36), dp(4)))
+            addView(title, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12); bottomMargin = dp(12) })
+            addView(View(this@DdnViewerActivity).apply { setBackgroundColor(getColor(R.color.cobalt_rule)) }, LinearLayout.LayoutParams(-1, 1))
+        }
+        head.setOnTouchListener(object : View.OnTouchListener {
+            var y0 = 0f
+            var tr: android.view.VelocityTracker? = null
+            override fun onTouch(v: View, e: android.view.MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { y0 = e.rawY; tr?.recycle(); tr = android.view.VelocityTracker.obtain().also { it.addMovement(e) } }
+                    android.view.MotionEvent.ACTION_MOVE -> { tr?.addMovement(e); dragPage(e.rawY - y0) }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        tr?.addMovement(e); tr?.computeCurrentVelocity(1000)
+                        if (e.actionMasked == android.view.MotionEvent.ACTION_UP) endDrag(e.rawY - y0, tr?.yVelocity ?: 0f) else endDrag(0f, 0f)
+                        tr?.recycle(); tr = null
+                    }
+                }
+                return true
+            }
+        })
+        sheetBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // The list is longer than the sheet for a photo with a camera, a place and a description: its lower edge fades
+        // out (the platform's fading edge) so it reads as "more below".
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(sheetBody); isVerticalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true; setFadingEdgeLength(dp(24)); overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            // A filled card (Cobalt: no frame), 16dp at the top, the edge lifted by a shadow on a light photo and
+            // by the shade above it on a dark one.
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.cobalt_card))
+                val r = dp(16).toFloat(); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            elevation = dp(16).toFloat()
+            isClickable = true
+            visibility = View.INVISIBLE
+            translationY = sheetH.toFloat()
+            addView(head, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        root.addView(sheet, FrameLayout.LayoutParams(-1, sheetH, Gravity.BOTTOM))
+        sheetBack = object : androidx.activity.OnBackPressedCallback(false) { override fun handleOnBackPressed() { closeSheet() } }
+        onBackPressedDispatcher.addCallback(this, sheetBack)
+    }
+
+    /** The page's photo (null: a video, a note, nothing yet). */
+    private fun pageImg(): ZoomableImageView? = holderAt(pager.currentItem)?.box?.getChildAt(0) as? ZoomableImageView
+
+    /**
+     * The sheet `p` of the way in (0 = out of sight, 1 = open); the photo makes room: it rises into the free part
+     * above the sheet and shrinks to fit it (a tall photo more, a wide one a little), both in step with the sheet.
+     */
+    private fun setSheet(p: Float) {
+        sheetP = p
+        sheet.visibility = if (p <= 0f) View.INVISIBLE else View.VISIBLE
+        sheet.translationY = (1f - p) * sheetH
+        sheetShade.visibility = sheet.visibility
+        sheetShade.translationY = (1f - p) * sheetH
+        sheetShade.alpha = p
+        pageImg()?.let {
+            val s = 1f - (1f - roomScale(it)) * p
+            // Its centre goes to the centre of what is left above the sheet.
+            it.translationY = -p * sheetH / 2f
+            it.scaleX = s; it.scaleY = s
+        }
+    }
+
+    /** How far the photo shrinks with the sheet open: whole photo inside the free height (a margin top and bottom), at most to 0.92 and at least to 0.45. */
+    private fun roomScale(img: ZoomableImageView): Float {
+        val d = img.drawable ?: return 0.92f
+        val vw = img.width.toFloat(); val vh = img.height.toFloat()
+        if (vw <= 0f || vh <= 0f || d.intrinsicWidth <= 0 || d.intrinsicHeight <= 0) return 0.92f
+        val shown = d.intrinsicHeight * minOf(vw / d.intrinsicWidth, vh / d.intrinsicHeight)
+        return ((vh - sheetH - dp(48)) / shown).coerceIn(0.45f, 0.92f)
+    }
+
+    /** A drag down closes: the photo follows the finger, shrinks and the page dims. */
+    private fun dismissLook(dy: Float) {
+        val k = (dy / (pager.height * 0.5f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        pageImg()?.let { it.translationY = dy; it.scaleX = 1f - 0.2f * k; it.scaleY = 1f - 0.2f * k }
+        pager.alpha = 1f - 0.6f * k
+    }
+
+    /** The finger moves (`dy` since it went down): down closes, up pulls the sheet in; with the sheet open down pushes it out. */
+    private fun dragPage(dy: Float) {
+        if (chromeOn) setChrome(false)
+        sheetAnim?.cancel()
+        // A drag that starts while the photo is still animating back (or down) must take over: the animator would
+        // keep writing its own position every frame and the photo would jitter between the two.
+        if (!dragOn) {
+            dragOn = true
+            pageImg()?.animate()?.cancel()
+            pager.animate().cancel()
+        }
+        if (sheetOpen) { setSheet(1f - (maxOf(dy, 0f) / sheetH).coerceIn(0f, 1f)); return }
+        if (dy >= 0f) { setSheet(0f); dismissLook(dy) }
+        else { dismissLook(0f); loadSheet(); setSheet((-dy / (sheetH * 0.8f)).coerceIn(0f, 1f)) }
+    }
+
+    private fun endDrag(dy: Float, vy: Float) {
+        dragOn = false
+        val fling = dp(500)
+        when {
+            sheetOpen -> if (dy > 0f && (dy > sheetH * 0.3f || vy > fling)) closeSheet() else openSheet()
+            dy > 0f && (dy > dp(120) || vy > fling) -> dismiss()
+            dy < 0f && (-dy > sheetH * 0.8f * 0.3f || vy < -fling) -> openSheet()
+            else -> rest()
+        }
+    }
+
+    /** Closes the viewer: the photo slides down and fades, no window animation on top of it. */
+    private fun dismiss() {
+        val img = pageImg()
+        img?.animate()?.translationY(pager.height * 0.6f)?.scaleX(0.6f)?.scaleY(0.6f)?.setDuration(160)?.start()
+        pager.animate().alpha(0f).setDuration(160).withEndAction {
+            finish()
+            @Suppress("DEPRECATION") overridePendingTransition(0, 0)
+        }.start()
+    }
+
+    /** A drag that did not go far enough: everything back where it was. */
+    private fun rest() {
+        pageImg()?.animate()?.translationY(0f)?.scaleX(1f)?.scaleY(1f)?.setDuration(150)?.start()
+        pager.animate().alpha(1f).setDuration(150).start()
+        if (sheetP > 0f) animateSheet(0f) {}
+    }
+
+    private fun animateSheet(to: Float, end: () -> Unit) {
+        sheetAnim?.cancel()
+        sheetAnim = android.animation.ValueAnimator.ofFloat(sheetP, to).apply {
+            duration = 200
+            var cut = false
+            addUpdateListener { setSheet(it.animatedValue as Float) }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationCancel(a: android.animation.Animator) { cut = true }
+                override fun onAnimationEnd(a: android.animation.Animator) { if (!cut) { setSheet(to); end() } }
+            })
+            start()
+        }
+    }
+
+    private fun openSheet() {
+        sheetOpen = true
+        pager.isUserInputEnabled = false
+        sheetBack.isEnabled = true
+        if (chromeOn) setChrome(false)
+        pager.alpha = 1f
+        loadSheet()
+        animateSheet(1f) {}
+    }
+
+    private fun closeSheet() {
+        sheetOpen = false
+        sheetBack.isEnabled = false
+        pager.isUserInputEnabled = true
+        animateSheet(0f) {}
+    }
+
+    /** The sheet's content for the current file (once per file; the lines come from the file itself, off the main thread). */
+    private fun loadSheet() {
+        val c = current() ?: return
+        if (sheetFor == c.id) return
+        sheetFor = c.id
+        sheetBody.removeAllViews()
+        val s = DdnSession.get(this) ?: return
+        thread {
+            val meta = runCatching { ViewerInfo.read(s, c) }.getOrNull()
+            val lines = runCatching { infoLines(s, c, meta) }.getOrElse { listOf(DdnErrors.text(this, it)) }
+            main.post {
+                if (sheetFor != c.id || isFinishing) return@post
+                sheetBody.removeAllViews()
+                val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+                sheetBody.setPadding(0, dp(6), 0, dp(8))
+                lines.forEach { l ->
+                    if (l.isEmpty()) {
+                        // The blank line before the AI description: a hairline from where the text starts (44dp).
+                        sheetBody.addView(ui.infoDivider(), LinearLayout.LayoutParams(-1, 1).apply { topMargin = dp(8); bottomMargin = dp(8); marginStart = dp(44) })
+                        return@forEach
+                    }
+                    val k = infoKind(l)
+                    val row = if (k != null) ui.infoRow(k.icon, l, k.label, k.mono) else ui.text(l)
+                    sheetBody.addView(row, LinearLayout.LayoutParams(-1, wrap).apply { topMargin = dp(if (k != null) 0 else 6) })
+                }
+                val lat = meta?.lat
+                val lon = meta?.lon
+                if (lat != null && lon != null) sheetBody.addView(ui.button(R.string.ddn_info_map, CobaltUi.Kind.TONAL, R.drawable.ic_cobalt_map_pin) { openMap(lat, lon) }, ui.lp(top = 16))
+            }
+        }
+    }
+
+    /** What an Info line is: its icon, its "Label:" (the start of the raw line) and whether the value is in mono (numbers, dates). */
+    private class InfoKind(val label: String, val icon: Int, val mono: Boolean)
+
+    private val infoKinds: List<InfoKind> by lazy {
+        fun k(res: Int, icon: Int, mono: Boolean, vararg args: Any) = InfoKind(getString(res, *args).substringBefore(':') + ":", icon, mono)
+        listOf(
+            k(R.string.viewer_info_name, R.drawable.ic_cobalt_file_type, false, ""),
+            k(R.string.ddn_info_type, R.drawable.ic_cobalt_file, true, ""),
+            k(R.string.ddn_info_size, R.drawable.ic_cobalt_hard_drive, true, ""),
+            k(R.string.ddn_info_dims, R.drawable.ic_cobalt_ruler, true, 0, 0),
+            k(R.string.ddn_info_length, R.drawable.ic_cobalt_timer, true, ""),
+            k(R.string.ddn_info_camera, R.drawable.ic_cobalt_camera, false, ""),
+            k(R.string.ddn_info_exposure, R.drawable.ic_cobalt_aperture, true, ""),
+            k(R.string.ddn_info_place, R.drawable.ic_cobalt_map_pin, true, ""),
+            k(R.string.ddn_info_taken, R.drawable.ic_cobalt_calendar, true, ""),
+            k(R.string.ddn_info_added, R.drawable.ic_cobalt_calendar_plus, true, ""),
+            k(R.string.ddn_info_where, R.drawable.ic_cobalt_folder, false, ""),
+            k(R.string.ddn_gb_info_yes, R.drawable.ic_cobalt_cloud_check, false),
+            k(R.string.ddn_info_ai, R.drawable.ic_cobalt_sparkles, false, ""),
+            k(R.string.ddn_info_tags, R.drawable.ic_cobalt_tag, false, ""),
+        )
+    }
+
+    private fun infoKind(line: String): InfoKind? = infoKinds.firstOrNull { line.startsWith(it.label) }
 
     // ── the top bar: shown, hidden after a few seconds (photos; a video's controls time it themselves) ──
 
@@ -190,7 +466,9 @@ class DdnViewerActivity : AppCompatActivity() {
         when {
             DdnSession.isImage(c.name) && ref != null -> {
                 val img = ZoomableImageView(this)
-                img.onSingleTap = { toggleChrome() }
+                img.onSingleTap = { if (sheetOpen) closeSheet() else toggleChrome() }
+                img.onVerticalDrag = { dy -> dragPage(dy) }
+                img.onVerticalEnd = { dy, vy -> endDrag(dy, vy) }
                 h.box.addView(img, FrameLayout.LayoutParams(-1, -1))
                 DdnThumbs.into(s, ref, img, 1280, 'p') { DdnThumbs.into(s, ref, img, 640, 't') }
             }
@@ -453,6 +731,7 @@ class DdnViewerActivity : AppCompatActivity() {
         if (at < 0) return
         items = items.toMutableList().also { it[at] = now }
         pending = items
+        sheetFor = null
     }
 
     /** Move to an album: the account's albums, or a new one (in the Gallery). */
@@ -509,20 +788,10 @@ class DdnViewerActivity : AppCompatActivity() {
     /** Show in folder's screen for a file (tests; off the main thread). */
     internal fun folderIntentForTest(s: DdnSession, c: IndexReplica.Child): Intent = folderExtras(Intent(this, DdnActivity::class.java), placeOf(s, c))
 
-    /** Info: name, type, size, dimensions, when it was taken / added, camera, location (map), where it is, the AI description. */
+    /** Info: name, type, size, dimensions, when it was taken / added, camera, location (map), where it is, the AI description: the sheet. */
     private fun showInfo(c: IndexReplica.Child) {
-        val s = DdnSession.get(this) ?: return
-        thread {
-            val meta = runCatching { ViewerInfo.read(s, c) }.getOrNull()
-            val lines = runCatching { infoLines(s, c, meta) }.getOrElse { listOf(DdnErrors.text(this, it)) }
-            main.post {
-                val d = MaterialAlertDialogBuilder(this).setTitle(c.name).setMessage(lines.joinToString("\n")).setPositiveButton(R.string.cobalt_ok, null)
-                val lat = meta?.lat
-                val lon = meta?.lon
-                if (lat != null && lon != null) d.setNeutralButton(R.string.ddn_info_map) { _, _ -> openMap(lat, lon) }
-                d.show()
-            }
-        }
+        if (current()?.id != c.id) return
+        openSheet()
     }
 
     private fun openMap(lat: Double, lon: Double) {
@@ -585,6 +854,8 @@ class DdnViewerActivity : AppCompatActivity() {
         if (at < 0) return
         items = items.filter { it.id != c.id }
         pending = items
+        sheetFor = null
+        if (sheetOpen) { sheetAnim?.cancel(); sheetOpen = false; sheetBack.isEnabled = false; pager.isUserInputEnabled = true; setSheet(0f) }
         if (items.isEmpty()) return finish()
         deactivate()
         fullAt = -1
@@ -638,6 +909,10 @@ class DdnViewerActivity : AppCompatActivity() {
     internal fun hasPictureForTest(): Boolean = (holderAt(pager.currentItem)?.box?.getChildAt(0) as? ImageView)?.drawable is android.graphics.drawable.BitmapDrawable
     internal fun chromeShownForTest(): Boolean = chromeOn && top.visibility == View.VISIBLE
     internal fun tapForTest() = toggleChrome()
+    internal fun sheetOpenForTest(): Boolean = sheetOpen && sheetP >= 1f
+    internal fun sheetClosedForTest(): Boolean = !sheetOpen && sheetP <= 0f
+    internal fun sheetTextForTest(): String = (0 until sheetBody.childCount).mapNotNull { (sheetBody.getChildAt(it) as? TextView)?.text }.joinToString("\n")
+    internal fun pageImageForTest(): ZoomableImageView? = pageImg()
     internal fun pagerTopForTest(): Int = IntArray(2).also { pager.getLocationOnScreen(it) }[1]
     internal fun pageForTest(): Int = pager.currentItem
     internal fun pagesForTest(): Int = pages.itemCount
@@ -652,6 +927,11 @@ class DdnViewerActivity : AppCompatActivity() {
     @Volatile internal var trashedForTest: String? = null
 
     companion object {
+        /** The height of the soft fade above the Info sheet's edge. */
+        private const val SHADE_DP = 28
+        /** Saved state: the page shown and whether the Info sheet was open (a rotation keeps both). */
+        private const val STATE_PAGE = "ddn-viewer-page"
+        private const val STATE_SHEET = "ddn-viewer-sheet"
         /** What a move did, in words: "noop" = it was already there (no other device is to blame). */
         fun moveOutcome(c: android.content.Context, outcome: String, done: String): String = when (outcome) {
             "applied" -> done

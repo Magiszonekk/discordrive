@@ -7,6 +7,7 @@ import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
 import androidx.appcompat.widget.AppCompatImageView
 
 /**
@@ -19,6 +20,22 @@ class ZoomableImageView @JvmOverloads constructor(context: Context, attrs: Attri
     AppCompatImageView(context, attrs) {
 
     var onSingleTap: (() -> Unit)? = null
+
+    /**
+     * A mostly vertical drag at 1× (not zoomed): the total distance since the finger went down, in px. The viewer
+     * follows it (down = close, up = the Info sheet). Null: this view has no such gesture (the wallpaper cropper).
+     */
+    var onVerticalDrag: ((Float) -> Unit)? = null
+
+    /** The finger went up (or the gesture was cut off: 0, 0): the total distance and the vertical speed in px/s. */
+    var onVerticalEnd: ((Float, Float) -> Unit)? = null
+
+    /** 0: not decided yet, 1: this touch is a vertical drag, -1: it is not (a horizontal swipe, a pan, a pinch). */
+    private var vMode = 0
+    private var vDy = 0f
+    private var vDownX = 0f
+    private var vDownY = 0f
+    private var tracker: VelocityTracker? = null
 
     /**
      * Wallpaper-cropper mode: the base scale center-CROPS (fills the viewport,
@@ -70,9 +87,21 @@ class ZoomableImageView @JvmOverloads constructor(context: Context, attrs: Attri
             }
 
             override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dX: Float, dY: Float): Boolean {
-                // not zoomed → let the pager swipe (in fill mode the image sticks
-                // out on one axis even at base scale, so panning is always ours)
-                if (!fillViewport && relativeScale() <= 1.01f) return false
+                // not zoomed → a vertical drag is the viewer's (close / Info), the rest is the pager's swipe (in fill
+                // mode the image sticks out on one axis even at base scale, so panning is always ours)
+                if (!fillViewport && relativeScale() <= 1.01f) {
+                    // The distance since the finger went DOWN, not since the previous event (onScroll's e1 is the
+                    // previous event): a step would move the photo back to the start every frame and it would
+                    // jitter between two places.
+                    if (vMode == 0) {
+                        vMode = if (onVerticalDrag != null && Math.abs(e2.y - vDownY) > Math.abs(e2.x - vDownX) * 1.3f) 1 else -1
+                        if (vMode == 1) parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    if (vMode != 1) return false
+                    vDy = e2.y - vDownY
+                    onVerticalDrag?.invoke(vDy)
+                    return true
+                }
                 drawMatrix.postTranslate(-dX, -dY)
                 applyMatrix()
                 parent?.requestDisallowInterceptTouchEvent(true)
@@ -108,14 +137,30 @@ class ZoomableImageView @JvmOverloads constructor(context: Context, attrs: Attri
         // horizontal move). A second finger (pinch) also claims the gesture, so
         // zooming can't be hijacked mid-pinch.
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN ->
+            MotionEvent.ACTION_DOWN -> {
+                vMode = 0; vDy = 0f
+                vDownX = event.x; vDownY = event.y
+                tracker?.recycle(); tracker = VelocityTracker.obtain()
                 if (relativeScale() > 1.01f) parent?.requestDisallowInterceptTouchEvent(true)
-            MotionEvent.ACTION_POINTER_DOWN ->
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // A second finger: a pinch, not a drag (the viewer lets go of the page where it is).
+                if (vMode == 1) { onVerticalEnd?.invoke(0f, 0f) }
+                vMode = -1
                 parent?.requestDisallowInterceptTouchEvent(true)
+            }
         }
+        tracker?.addMovement(event)
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (vMode == 1) {
+                val t = tracker
+                t?.computeCurrentVelocity(1000)
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL) onVerticalEnd?.invoke(0f, 0f) else onVerticalEnd?.invoke(vDy, t?.yVelocity ?: 0f)
+            }
+            vMode = 0
+            tracker?.recycle(); tracker = null
             if (relativeScale() <= 1.01f) parent?.requestDisallowInterceptTouchEvent(false)
         }
         return true
@@ -149,6 +194,11 @@ class ZoomableImageView @JvmOverloads constructor(context: Context, attrs: Attri
         d.draw(canvas)
         return bitmap
     }
+
+    /** Tests: zoom in as a double tap does / back to the whole photo; the zoom now. */
+    internal fun zoomForTest() { drawMatrix.postScale(2.5f, 2.5f, width / 2f, height / 2f); applyMatrix() }
+    internal fun unzoomForTest() { drawMatrix.set(baseMatrix); applyMatrix() }
+    internal fun zoomNowForTest(): Float = relativeScale()
 
     /** Current scale relative to the fit-center base (1f = fully zoomed out). */
     private fun relativeScale(): Float {
