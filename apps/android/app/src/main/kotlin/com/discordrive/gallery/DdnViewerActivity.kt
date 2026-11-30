@@ -75,6 +75,7 @@ class DdnViewerActivity : AppCompatActivity() {
     private var sheetOpen = false
     private var sheetFor: String? = null
     private var sheetAnim: android.animation.ValueAnimator? = null
+    private lateinit var sheetShade: View
 
     override fun onCreate(savedInstanceState: Bundle?) {
         CobaltUi.theme(this)
@@ -155,21 +156,31 @@ class DdnViewerActivity : AppCompatActivity() {
 
     private fun buildSheet(root: FrameLayout) {
         sheetH = (resources.displayMetrics.heightPixels * 0.55f).toInt()
+        // Under the sheet's edge: a soft fade lifts it off the photo (a shadow is lost on a dark picture). It takes no
+        // touch: a tap on the photo above still closes the sheet.
+        sheetShade = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(getColor(R.color.cobalt_sheet_shade) and 0x00FFFFFF, getColor(R.color.cobalt_sheet_shade)))
+            visibility = View.INVISIBLE
+        }
+        root.addView(sheetShade, FrameLayout.LayoutParams(-1, dp(SHADE_DP), Gravity.BOTTOM).apply { bottomMargin = sheetH })
         val handle = View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply { setColor(getColor(R.color.cobalt_muted)); cornerRadius = dp(2).toFloat() }
             alpha = 0.5f
         }
         val title = TextView(this).apply {
-            androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_RowTitle)
-            setTextColor(getColor(R.color.cobalt_ink)); text = getString(R.string.ddn_info)
+            androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_BarTitle)
+            text = getString(R.string.ddn_info)
+            isAccessibilityHeading = true
         }
-        // The head is the part to pull down with a finger (the body scrolls).
+        // The head is the part to pull down with a finger (the body scrolls); a hairline closes it.
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(10), 0, dp(10))
+            setPadding(0, dp(10), 0, 0)
             addView(handle, LinearLayout.LayoutParams(dp(36), dp(4)))
-            addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+            addView(title, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12); bottomMargin = dp(12) })
+            addView(View(this@DdnViewerActivity).apply { setBackgroundColor(getColor(R.color.cobalt_rule)) }, LinearLayout.LayoutParams(-1, 1))
         }
         head.setOnTouchListener(object : View.OnTouchListener {
             var y0 = 0f
@@ -188,14 +199,21 @@ class DdnViewerActivity : AppCompatActivity() {
             }
         })
         sheetBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = android.widget.ScrollView(this).apply { addView(sheetBody); isVerticalScrollBarEnabled = false }
+        // The list is longer than the sheet for a photo with a camera, a place and a description: its lower edge fades
+        // out (the platform's fading edge) so it reads as "more below".
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(sheetBody); isVerticalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true; setFadingEdgeLength(dp(24)); overScrollMode = View.OVER_SCROLL_NEVER
+        }
         sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            // A filled card (Cobalt: no frame), 16dp at the top, the edge lifted by a shadow on a light photo and
+            // by the shade above it on a dark one.
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(getColor(R.color.cobalt_card))
-                val r = dp(20).toFloat(); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                val r = dp(16).toFloat(); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
-            elevation = dp(12).toFloat()
+            elevation = dp(16).toFloat()
             isClickable = true
             visibility = View.INVISIBLE
             translationY = sheetH.toFloat()
@@ -210,12 +228,32 @@ class DdnViewerActivity : AppCompatActivity() {
     /** The page's photo (null: a video, a note, nothing yet). */
     private fun pageImg(): ZoomableImageView? = holderAt(pager.currentItem)?.box?.getChildAt(0) as? ZoomableImageView
 
-    /** The sheet `p` of the way in (0 = out of sight, 1 = open); the photo makes room: up and a little smaller. */
+    /**
+     * The sheet `p` of the way in (0 = out of sight, 1 = open); the photo makes room: it rises into the free part
+     * above the sheet and shrinks to fit it (a tall photo more, a wide one a little), both in step with the sheet.
+     */
     private fun setSheet(p: Float) {
         sheetP = p
         sheet.visibility = if (p <= 0f) View.INVISIBLE else View.VISIBLE
         sheet.translationY = (1f - p) * sheetH
-        pageImg()?.let { it.translationY = -p * sheetH * 0.4f; it.scaleX = 1f - 0.1f * p; it.scaleY = 1f - 0.1f * p }
+        sheetShade.visibility = sheet.visibility
+        sheetShade.translationY = (1f - p) * sheetH
+        sheetShade.alpha = p
+        pageImg()?.let {
+            val s = 1f - (1f - roomScale(it)) * p
+            // Its centre goes to the centre of what is left above the sheet.
+            it.translationY = -p * sheetH / 2f
+            it.scaleX = s; it.scaleY = s
+        }
+    }
+
+    /** How far the photo shrinks with the sheet open: whole photo inside the free height (a margin top and bottom), at most to 0.92 and at least to 0.45. */
+    private fun roomScale(img: ZoomableImageView): Float {
+        val d = img.drawable ?: return 0.92f
+        val vw = img.width.toFloat(); val vh = img.height.toFloat()
+        if (vw <= 0f || vh <= 0f || d.intrinsicWidth <= 0 || d.intrinsicHeight <= 0) return 0.92f
+        val shown = d.intrinsicHeight * minOf(vw / d.intrinsicWidth, vh / d.intrinsicHeight)
+        return ((vh - sheetH - dp(48)) / shown).coerceIn(0.45f, 0.92f)
     }
 
     /** A drag down closes: the photo follows the finger, shrinks and the page dims. */
@@ -305,16 +343,49 @@ class DdnViewerActivity : AppCompatActivity() {
             main.post {
                 if (sheetFor != c.id || isFinishing) return@post
                 sheetBody.removeAllViews()
+                val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+                sheetBody.setPadding(0, dp(6), 0, dp(8))
                 lines.forEach { l ->
-                    if (l.isEmpty()) sheetBody.addView(View(this), LinearLayout.LayoutParams(-1, dp(10)))
-                    else sheetBody.addView(ui.text(l), LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                    if (l.isEmpty()) {
+                        // The blank line before the AI description: a hairline from where the text starts (44dp).
+                        sheetBody.addView(ui.infoDivider(), LinearLayout.LayoutParams(-1, 1).apply { topMargin = dp(8); bottomMargin = dp(8); marginStart = dp(44) })
+                        return@forEach
+                    }
+                    val k = infoKind(l)
+                    val row = if (k != null) ui.infoRow(k.icon, l, k.label, k.mono) else ui.text(l)
+                    sheetBody.addView(row, LinearLayout.LayoutParams(-1, wrap).apply { topMargin = dp(if (k != null) 0 else 6) })
                 }
                 val lat = meta?.lat
                 val lon = meta?.lon
-                if (lat != null && lon != null) sheetBody.addView(ui.button(R.string.ddn_info_map) { openMap(lat, lon) }, ui.lp(top = 14))
+                if (lat != null && lon != null) sheetBody.addView(ui.button(R.string.ddn_info_map, CobaltUi.Kind.TONAL, R.drawable.ic_cobalt_map_pin) { openMap(lat, lon) }, ui.lp(top = 16))
             }
         }
     }
+
+    /** What an Info line is: its icon, its "Label:" (the start of the raw line) and whether the value is in mono (numbers, dates). */
+    private class InfoKind(val label: String, val icon: Int, val mono: Boolean)
+
+    private val infoKinds: List<InfoKind> by lazy {
+        fun k(res: Int, icon: Int, mono: Boolean, vararg args: Any) = InfoKind(getString(res, *args).substringBefore(':') + ":", icon, mono)
+        listOf(
+            k(R.string.viewer_info_name, R.drawable.ic_cobalt_file_type, false, ""),
+            k(R.string.ddn_info_type, R.drawable.ic_cobalt_file, true, ""),
+            k(R.string.ddn_info_size, R.drawable.ic_cobalt_hard_drive, true, ""),
+            k(R.string.ddn_info_dims, R.drawable.ic_cobalt_ruler, true, 0, 0),
+            k(R.string.ddn_info_length, R.drawable.ic_cobalt_timer, true, ""),
+            k(R.string.ddn_info_camera, R.drawable.ic_cobalt_camera, false, ""),
+            k(R.string.ddn_info_exposure, R.drawable.ic_cobalt_aperture, true, ""),
+            k(R.string.ddn_info_place, R.drawable.ic_cobalt_map_pin, true, ""),
+            k(R.string.ddn_info_taken, R.drawable.ic_cobalt_calendar, true, ""),
+            k(R.string.ddn_info_added, R.drawable.ic_cobalt_calendar_plus, true, ""),
+            k(R.string.ddn_info_where, R.drawable.ic_cobalt_folder, false, ""),
+            k(R.string.ddn_gb_info_yes, R.drawable.ic_cobalt_cloud_check, false),
+            k(R.string.ddn_info_ai, R.drawable.ic_cobalt_sparkles, false, ""),
+            k(R.string.ddn_info_tags, R.drawable.ic_cobalt_tag, false, ""),
+        )
+    }
+
+    private fun infoKind(line: String): InfoKind? = infoKinds.firstOrNull { line.startsWith(it.label) }
 
     // ── the top bar: shown, hidden after a few seconds (photos; a video's controls time it themselves) ──
 
@@ -830,6 +901,8 @@ class DdnViewerActivity : AppCompatActivity() {
     @Volatile internal var trashedForTest: String? = null
 
     companion object {
+        /** The height of the soft fade above the Info sheet's edge. */
+        private const val SHADE_DP = 28
         /** What a move did, in words: "noop" = it was already there (no other device is to blame). */
         fun moveOutcome(c: android.content.Context, outcome: String, done: String): String = when (outcome) {
             "applied" -> done

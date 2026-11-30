@@ -361,6 +361,63 @@ class CobaltUi(private val a: AppCompatActivity) {
             }
         }
 
+    /**
+     * A line of the viewer's Info sheet (40dp, two lines of text fit it): a 32dp tile with the line's icon at the start, the label small and muted
+     * above the value (`mono`: sizes, dates, coordinates in JetBrains Mono). `line` is the raw "Label: value": the label
+     * (its colon is not drawn) drops to its own line above the value, so a screen reader and the tests still find
+     * "Label:" in the text. `label` is that "Label:" at the start of `line` (null: no label, the whole
+     * line is the value).
+     */
+    fun infoRow(@DrawableRes icon: Int, line: String, label: String? = null, mono: Boolean = false): TextView {
+        // The well of a card (cobalt_tile is for paper: on the dark card it would hardly show).
+        val tile = android.graphics.drawable.GradientDrawable().apply { setColor(color(R.color.cobalt_well)); cornerRadius = dp(8).toFloat() }
+        val glyph = ContextCompat.getDrawable(a, icon)!!.mutate().apply { setTint(color(R.color.cobalt_muted)) }
+        val cut = if (label != null && line.startsWith(label)) label.length - 1 else -1
+        val t = android.text.SpannableStringBuilder()
+        val flag = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        if (cut > 0) {
+            t.append(line, 0, cut + 1).append('\n')
+            t.setSpan(UnseenColon(), cut, cut + 1, flag)
+            t.setSpan(android.text.style.AbsoluteSizeSpan(12, true), 0, cut + 2, flag)
+            t.setSpan(android.text.style.ForegroundColorSpan(color(R.color.cobalt_muted)), 0, cut + 2, flag)
+        }
+        val from = t.length
+        t.append(if (cut > 0) line.substring(cut + 1).trim() else line)
+        if (mono) {
+            androidx.core.content.res.ResourcesCompat.getFont(a, R.font.jetbrains_mono_regular)?.let { t.setSpan(android.text.style.TypefaceSpan(it), from, t.length, flag) }
+            t.setSpan(android.text.style.AbsoluteSizeSpan(14, true), from, t.length, flag)
+        }
+        return InfoRow(a, tile, glyph, dp(32)).apply {
+            text = t
+            TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_Body)
+            setTextColor(color(R.color.cobalt_ink))
+            minimumHeight = dp(40)
+            setPaddingRelative(dp(32) + dp(12), dp(3), 0, dp(3))
+        }
+    }
+
+    /** A hairline between groups of Info lines, starting where the text of a line starts. */
+    fun infoDivider(): View = View(a).apply { setBackgroundColor(color(R.color.cobalt_rule)) }
+
+    /** The tile and its icon are drawn by the row itself (top-aligned: a long description keeps its icon at the first line). */
+    private class InfoRow(c: android.content.Context, private val tile: android.graphics.drawable.Drawable, private val glyph: android.graphics.drawable.Drawable, private val size: Int) : TextView(c) {
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas)
+            val x = if (layoutDirection == LAYOUT_DIRECTION_RTL) width - size else 0
+            tile.setBounds(x, paddingTop, x + size, paddingTop + size)
+            tile.draw(canvas)
+            val m = size / 4
+            glyph.setBounds(x + m, paddingTop + m, x + size - m, paddingTop + size - m)
+            glyph.draw(canvas)
+        }
+    }
+
+    /** Takes no room and draws nothing: the colon of a label that already sits on its own line. */
+    private class UnseenColon : android.text.style.ReplacementSpan() {
+        override fun getSize(paint: android.graphics.Paint, text: CharSequence?, start: Int, end: Int, fm: android.graphics.Paint.FontMetricsInt?) = 0
+        override fun draw(canvas: android.graphics.Canvas, text: CharSequence?, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: android.graphics.Paint) = Unit
+    }
+
     companion object {
         /** The same as [typeIcon], without an activity (grids of other screens). */
         @DrawableRes fun typeIconOf(name: String, folder: Boolean): Int {
