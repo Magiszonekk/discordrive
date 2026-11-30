@@ -48,6 +48,22 @@ object GridZoom {
         return if (at > 0 && rowIds[at - 1] == null) at - 1 else at
     }
 
+    /**
+     * The columns of a step on a screen: the step's own count, unless the grid is so low (a phone on its side)
+     * that its cells would be taller than the grid divided by [MIN_ROWS]. Then the biggest step gets the count
+     * that fits that many rows and each smaller step adds its own difference, so the steps stay different and in
+     * order. [gridWidth] and [gridHeight] in the same unit (px); a grid not measured yet (0) keeps the step's count.
+     */
+    fun columns(level: Level, gridWidth: Int, gridHeight: Int): Int {
+        if (gridWidth <= 0 || gridHeight <= 0) return level.columns
+        val fit = Math.ceil((gridWidth * MIN_ROWS / gridHeight).toDouble()).toInt()
+        val first = levels.first().columns
+        return if (fit > first) fit + (level.columns - first) else level.columns
+    }
+
+    /** A grid shows at least this many rows of cells (the last one may be cut by the edge). */
+    const val MIN_ROWS = 2f
+
     /** The fingers must have moved this much apart / together before the grid changes by a step. */
     const val IN = 1.25f
     const val OUT = 0.8f

@@ -217,6 +217,14 @@ open class DdnActivity : AppCompatActivity() {
 
         list.addOnItemTouchListener(dragSelect)
         list.addOnItemTouchListener(pinch)
+        // The grid's height is known only after the first layout (and changes with the rotation): the columns
+        // then follow it, the grid is built again where it was.
+        list.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            val s = session ?: return@addOnLayoutChangeListener
+            if (gridKey == null || bottom - top == oldBottom - oldTop) return@addOnLayoutChangeListener
+            val now = (list.layoutManager as? GridLayoutManager)?.spanCount ?: return@addOnLayoutChangeListener
+            if (gridColumns(GridZoom.levels[gridLevel()]) != now) list.post { if (gridKey != null) showGrid(s, itemsNow(), taken, firstVisibleId()) }
+        }
         back = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 // Back while selecting ends the selection; from a folder goes up; from the root of this icon's view
@@ -535,6 +543,12 @@ open class DdnActivity : AppCompatActivity() {
     /** The step of the grid's density now (the pinch gesture; `GridZoom.levels`). */
     private fun gridLevel(): Int = GridZoom.resolve(Settings.gridLevel(this), (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt())
 
+    /** The columns of a step here: on a phone on its side the grid is low, so more of them (`GridZoom.columns`). */
+    private fun gridColumns(level: GridZoom.Level): Int {
+        val h = if (list.height > 0) list.height else (resources.displayMetrics.heightPixels * (if (resources.displayMetrics.widthPixels > resources.displayMetrics.heightPixels) 0.4f else 0.8f)).toInt()
+        return GridZoom.columns(level, resources.displayMetrics.widthPixels, h)
+    }
+
     /** The id of the first item on screen (a day header at the top: the item under it); null: nothing there. */
     private fun firstVisibleId(): String? {
         var at = (list.layoutManager as? GridLayoutManager)?.findFirstVisibleItemPosition() ?: return null
@@ -585,7 +599,7 @@ open class DdnActivity : AppCompatActivity() {
         val key = if (gallery) "gallery" else "album:${album?.first}"
         val keep = if (key == gridKey && anchor == null) list.layoutManager?.onSaveInstanceState() else null
         gridKey = key
-        val cols = level.columns
+        val cols = gridColumns(level)
         val cell = resources.displayMetrics.widthPixels / cols
         val map = scrubMap(rows, cols)
         scrubMap = map
@@ -1269,6 +1283,8 @@ open class DdnActivity : AppCompatActivity() {
     internal fun monthLabelForTest(position: Int): String = scrubMap?.let { monthLabel(it, position) } ?: ""
     internal fun rowCountForTest(): Int = rows.size
     /** Cells per line of the open grid, the headers' kind (true: months) and the first item on screen. */
+    /** How many rows of cells the grid's height holds (the cells are square). */
+    internal fun rowsOnScreenForTest(): Float { val c = columnsForTest(); return if (c > 0 && list.width > 0) list.height / (list.width / c.toFloat()) else 0f }
     internal fun columnsForTest(): Int = (list.layoutManager as? GridLayoutManager)?.spanCount ?: -1
     internal fun byMonthForTest(): Boolean = GridZoom.levels[gridLevel()].byMonth
     internal fun firstVisibleIdForTest(): String? = firstVisibleId()

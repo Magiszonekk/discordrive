@@ -65,4 +65,23 @@ class GridZoomTest {
         assertEquals(-1, GridZoom.anchorRow(null, months))
         assertEquals(-1, GridZoom.anchorRow("a", emptyList()))
     }
+
+    @Test fun aGridOnItsSideStillShowsRows() {
+        // Portrait 1080 x 1900 px: every step keeps its own count.
+        for (l in GridZoom.levels) assertEquals(l.columns, GridZoom.columns(l, 1080, 1900))
+        // Landscape, 2400 px wide with 420 px of grid (the phone on its side): at least two rows of cells.
+        for (l in GridZoom.levels) {
+            val c = GridZoom.columns(l, 2400, 420)
+            assertTrue(c >= l.columns)
+            assertTrue(420f / (2400f / c) >= 2f, "step ${l.columns}: $c columns")
+        }
+        // Not measured yet: the step's count.
+        assertEquals(4, GridZoom.columns(GridZoom.levels[2], 0, 0))
+        // A tall landscape grid (a tablet, 1280 x 1400 px of grid) is left to the step.
+        assertEquals(6, GridZoom.columns(GridZoom.levels[4], 1280, 1400))
+        // On its side the steps stay different and in order (the months step has the same count as the one before).
+        val side = GridZoom.levels.map { GridZoom.columns(it, 2400, 420) }
+        assertEquals(side.sorted(), side)
+        assertEquals(side.distinct().size, GridZoom.levels.distinctBy { it.columns }.size)
+    }
 }

@@ -494,6 +494,14 @@ class BrowseUiTest {
         r["pinchApartKeepsFirstPhoto"] = first0 != null && waitUntil(10_000) { var id: String? = null; s.onActivity { a -> id = a.firstVisibleIdForTest() }; id == first0 }
         com.discordrive.gallery.Settings.setGridLevel(ctx, -1)
         s.onActivity { a -> a.showForTest() }
+        // The phone on its side: the grid is low, the columns grow so that at least two rows of cells show.
+        val ua = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+        try {
+            ua.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
+            r["landscapeRows"] = waitUntil(15_000) { var rows = 0f; s.onActivity { a -> rows = a.rowsOnScreenForTest() }; rows >= 1.9f }
+            shot("3k-gallery-landscape")
+        } finally { ua.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE) }
+        r["landscapeBack"] = waitUntil(15_000) { var c = 0; s.onActivity { a -> c = a.columnsForTest() }; c in 3..6 }
     }
 
     /**
