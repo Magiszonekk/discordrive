@@ -36,8 +36,8 @@ class ScrubberView(context: Context) : View(context) {
     private val handleW = dp(6f)
     private val handleWHeld = dp(8f)
     private val handleH = dp(52f)
-    /** The touch target at the edge: wider and taller than what is drawn (a finger, not a pointer). */
-    private val grab = dp(40f)
+    /** The touch target: the few dp at the very edge, no wider than a sliver of the last cell. */
+    private val grab = dp(12f)
 
     // The scrubber sits on photos, light and dark, so it is drawn the way the copy-state badge is: the scrim's
     // blue-black fill carries it over light photos and a light rim over dark ones (same in both modes).
@@ -68,6 +68,8 @@ class ScrubberView(context: Context) : View(context) {
     /** 0 at rest, 1 held: the handle's thickness, colour and the track's fade follow it. */
     private var grip = 0f
     private var held = false
+    /** While selecting, the grid owns every touch (including the edge): no scrubber. */
+    private var bypassed = false
     private var bubble = ""
     private var bubbleMonth = ""
     private var bubbleYear = ""
@@ -95,6 +97,14 @@ class ScrubberView(context: Context) : View(context) {
 
     fun detach() { scrub = null; visibility = View.GONE }
 
+    /** Selection turns the handle off: a tap at the edge toggles a cell instead of moving the list. */
+    fun bypass(v: Boolean) {
+        bypassed = v
+        if (v) { held = false; bubble = ""; bubbleMonth = ""; bubbleYear = ""; gripTo(0f) }
+        visibility = if (!v && scrub != null) View.VISIBLE else View.GONE
+        invalidate()
+    }
+
     private fun follow() {
         val s = scrub ?: return
         val lm = list?.layoutManager as? GridLayoutManager ?: return
@@ -119,9 +129,9 @@ class ScrubberView(context: Context) : View(context) {
     private fun handleTop() = trackTop() + thumb * trackRoom()
 
     private fun onHandle(x: Float, y: Float): Boolean {
-        if (shown < 0.3f && !held) return false
+        if (bypassed || scrub == null || (shown < 0.3f && !held)) return false
         val top = handleTop()
-        return x >= width - grab && y >= top - dp(12f) && y <= top + handleH + dp(12f)
+        return x >= width - grab && y >= top - dp(6f) && y <= top + handleH + dp(6f)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -135,7 +145,8 @@ class ScrubberView(context: Context) : View(context) {
                 fadeTo(1f)
                 gripTo(1f)
                 performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                drag(e.y, s)
+                // Taking the handle must not move the list: the thumb already says which day it is at.
+                grabOffset = e.y - (handleTop() + handleH / 2)
                 return true
             }
             MotionEvent.ACTION_MOVE -> { if (held) drag(e.y, s); return held }
@@ -154,9 +165,12 @@ class ScrubberView(context: Context) : View(context) {
         return held
     }
 
+    /** The finger's offset from the handle's centre at the moment it was taken; no jump on DOWN. */
+    private var grabOffset = 0f
+
     /** The finger is at [y]: the handle goes there and the list to the day under it. */
     private fun drag(y: Float, s: TimelineScrub) {
-        val f = ((y - trackTop() - handleH / 2) / trackRoom()).coerceIn(0f, 1f)
+        val f = ((y - grabOffset - trackTop() - handleH / 2) / trackRoom()).coerceIn(0f, 1f)
         thumb = f
         val to = s.positionAt(f)
         targetPosition = to
@@ -174,17 +188,26 @@ class ScrubberView(context: Context) : View(context) {
     fun bubbleText(): String = bubble
     fun handleVisible(): Boolean = shown > 0.3f || held
 
+    /** A tap on the handle: the finger takes it without moving it. */
+    internal fun takeForTest() {
+        shown = 1f
+        val t = android.os.SystemClock.uptimeMillis()
+        dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, width - grab / 2, handleTop() + handleH / 2, 0))
+        dispatchTouchEvent(MotionEvent.obtain(t, t + 1, MotionEvent.ACTION_MOVE, width - grab / 2, handleTop() + handleH / 2, 0))
+    }
+
     /** A drag from the handle to [fraction] of the track and back up: what a finger does, for the tests. */
     internal fun dragForTest(fraction: Float) {
         val s = scrub ?: return
         shown = 1f
-        val y = trackTop() + handleH / 2 + fraction.coerceIn(0f, 1f) * trackRoom()
         val x = width - grab / 2
         val t = android.os.SystemClock.uptimeMillis()
-        // The handle is where the list says it is; take it from there.
+        // Take the handle where it is: a DOWN alone must not move the list.
         val startY = handleTop() + handleH / 2
         dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, startY, 0))
-        dispatchTouchEvent(MotionEvent.obtain(t, t + 16, MotionEvent.ACTION_MOVE, x, y, 0))
+        val y = trackTop() + handleH / 2 + fraction.coerceIn(0f, 1f) * trackRoom() + (startY - (trackTop() + handleH / 2 + thumb * trackRoom()))
+        dispatchTouchEvent(MotionEvent.obtain(t, t + 1, MotionEvent.ACTION_MOVE, x, startY, 0))
+        dispatchTouchEvent(MotionEvent.obtain(t, t + 17, MotionEvent.ACTION_MOVE, x, y, 0))
     }
 
     internal fun releaseForTest() {

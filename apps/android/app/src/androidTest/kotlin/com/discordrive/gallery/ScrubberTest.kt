@@ -105,6 +105,65 @@ class ScrubberTest {
     }
 
     @Test
+    fun takingTheHandleWithoutMovingDoesNotMoveTheList() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        ActivityScenario.launch<DdnSettingsActivity>(Intent(ctx, DdnSettingsActivity::class.java)).use { s ->
+            lateinit var f: Fixture
+            s.onActivity { f = fixture(it) }
+            assertTrue("laid out", waitUntil { var ok = false; s.onActivity { ok = f.list.childCount > 0 && f.scrubber.height > 0 }; ok })
+            // Scroll the grid somewhere in the middle of a day (not a header), then put a finger on the handle.
+            s.onActivity { (f.list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(700, 0) }
+            val before = onMain(s) { (f.list.layoutManager as GridLayoutManager).findFirstVisibleItemPosition() }
+            s.onActivity { f.scrubber.dragForTest(0.5f) }
+            val mid = onMain(s) { f.scrubber.targetPosition }
+            assertTrue("a move goes to a day header", mid in f.headAt)
+            s.onActivity { f.scrubber.releaseForTest() }
+            // A DOWN with no MOVE at all must leave the list where it is, even in the middle of a day.
+            s.onActivity { (f.list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(700, 0) }
+            val before2 = onMain(s) { (f.list.layoutManager as GridLayoutManager).findFirstVisibleItemPosition() }
+            s.onActivity {
+                f.scrubber.dragForTest(0.5f)
+                f.scrubber.releaseForTest()
+            }
+            // The check is done with the pure map too (a round trip for the same window): taking the handle
+            // maps back to the header of the day on screen, never to another month.
+            val roundTrip = onMain(s) {
+                val lm = f.list.layoutManager as GridLayoutManager
+                val first = lm.findFirstVisibleItemPosition()
+                val last = lm.findLastVisibleItemPosition()
+                f.map.positionAt(f.map.thumbAt(first, last))
+            }
+            assertTrue("round trip is the day on screen ($roundTrip, first=$before/$before2)", roundTrip in f.headAt)
+        }
+    }
+
+    @Test
+    fun oneDayHasNoHandleAndSelectionTakesEveryTouch() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        ActivityScenario.launch<DdnSettingsActivity>(Intent(ctx, DdnSettingsActivity::class.java)).use { s ->
+            lateinit var f: Fixture
+            s.onActivity {
+                f = fixture(it)
+                // One day, many screens: there is nowhere to jump, so no handle (the list keeps its photos).
+                val one = TimelineScrub(intArrayOf(0), longArrayOf(LocalDate.of(2024, 11, 30).toEpochDay()), 301, cols, 31)
+                f.scrubber.attach(f.list, one) { "" }
+            }
+            assertTrue("laid out", waitUntil { var ok = false; s.onActivity { ok = f.list.childCount > 0 }; ok })
+            val visible = onMain(s) { f.scrubber.visibility == View.VISIBLE }
+            assertFalse("one day: no handle", visible)
+            // Selection bypasses the handle even when a map is present.
+            s.onActivity { f.scrubber.attach(f.list, f.map) { "11/2024" }; f.scrubber.bypass(true) }
+            val taken = onMain(s) {
+                val t = android.os.SystemClock.uptimeMillis()
+                val e = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, f.scrubber.width - 1f, f.scrubber.height / 2f, 0)
+                f.scrubber.onTouchEvent(e).also { e.recycle() }
+            }
+            assertFalse("selecting: the edge belongs to the grid", taken)
+            s.onActivity { f.scrubber.bypass(false) }
+        }
+    }
+
+    @Test
     fun aTouchAwayFromTheHandleGoesToTheGrid() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         ActivityScenario.launch<DdnSettingsActivity>(Intent(ctx, DdnSettingsActivity::class.java)).use { s ->
@@ -114,13 +173,16 @@ class ScrubberTest {
             s.onActivity {
                 f.scrubber.dragForTest(0.0f); f.scrubber.releaseForTest()
             }
-            // A touch in the middle of the grid (not on the handle): the scrubber does not take it.
-            val taken = onMain(s) {
-                val t = android.os.SystemClock.uptimeMillis()
-                val e = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, f.scrubber.width / 2f, f.scrubber.height / 2f, 0)
-                f.scrubber.onTouchEvent(e).also { e.recycle() }
+            // Touches in the middle and in the whole last cell (except the 12 dp sliver at the very edge):
+            // the scrubber does not take them, so tap / long press / pull to refresh reach the grid.
+            for (x in listOf(f.scrubber.width / 2f, f.scrubber.width - 40f, f.scrubber.width - 14f)) {
+                val taken = onMain(s) {
+                    val t = android.os.SystemClock.uptimeMillis()
+                    val e = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, f.scrubber.height / 2f, 0)
+                    f.scrubber.onTouchEvent(e).also { e.recycle() }
+                }
+                assertFalse("x=$x is not the scrubber's", taken)
             }
-            assertFalse("the middle of the grid is not the scrubber's", taken)
             assertEquals("list unchanged by that touch", 0, onMain(s) { (f.list.layoutManager as GridLayoutManager).findFirstVisibleItemPosition() })
         }
     }

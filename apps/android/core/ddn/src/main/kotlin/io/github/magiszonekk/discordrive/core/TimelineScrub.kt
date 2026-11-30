@@ -15,8 +15,9 @@ import java.time.LocalDate
  * @param headDay the day of each header as an epoch day, [NO_DATE] for the "no date" group (last)
  * @param rowCount rows of the list (headers and photos)
  * @param columns cells per line of the grid
+ * @param viewportRows rows of the grid that fit on one screen (the handle reaches the bottom on the last one)
  */
-class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray, val rowCount: Int, val columns: Int) {
+class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray, val rowCount: Int, val columns: Int, private val viewportRows: Int = 1) {
     init {
         require(headAt.size == headDay.size) { "one day per header" }
         require(columns >= 1) { "columns" }
@@ -32,6 +33,9 @@ class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray
 
     /** The whole list in lines × [columns] (headers count as a full line). */
     val total: Long = weightBefore(rowCount)
+
+    /** How far the first visible row can travel: the scrollable part of the bar (the rest is the screen). */
+    private val room: Long = (total - weightBefore(viewportRows.coerceAtLeast(1).coerceAtMost(rowCount))).coerceAtLeast(0)
 
     /** Headers before [position]. */
     private fun headsBefore(position: Int): Int {
@@ -52,24 +56,24 @@ class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray
 
     /**
      * The thumb's place on the bar, 0 (top) … 1 (bottom), when the list shows rows [first]..[last]: the last
-     * screen puts it at the bottom though the first visible row is not the last one.
+     * screen puts it at the bottom though the first visible row is not the last one. The inverse of [positionAt]
+     * down to the header of the day: taking the handle without moving must not move the list by a day.
      */
     fun thumbAt(first: Int, last: Int): Float {
-        if (rowCount == 0) return 0f
+        if (rowCount == 0 || room <= 0) return 0f
         val a = weightBefore(first.coerceIn(0, rowCount))
-        val shown = weightBefore((last + 1).coerceIn(0, rowCount)) - a
-        val room = total - shown
-        return if (room <= 0) 0f else (a.toFloat() / room).coerceIn(0f, 1f)
+        return (a.toFloat() / room).coerceIn(0f, 1f)
     }
 
     /**
      * The row to scroll to for a finger at [fraction] of the bar: the first row of the day that is there
-     * (the list jumps from day to day, a day's header at the top).
+     * (the list jumps from day to day, a day's header at the top). The scale is [room], the same one [thumbAt]
+     * uses, so grabbing a still handle does not jump to another day or month.
      */
     fun positionAt(fraction: Float): Int {
         if (rowCount == 0) return 0
-        if (headAt.isEmpty()) return ((fraction.coerceIn(0f, 1f) * (rowCount - 1)).toInt()).coerceIn(0, rowCount - 1)
-        val target = (fraction.coerceIn(0f, 1f).toDouble() * total).toLong()
+        if (headAt.isEmpty()) return ((fraction.coerceIn(0f, 1f) * room).toInt()).coerceIn(0, rowCount - 1)
+        val target = Math.round(fraction.coerceIn(0f, 1f) * room).toLong()
         // The last header that starts at or before the target (weights grow with the index).
         var lo = 0; var hi = headAt.size
         while (lo < hi) {

@@ -504,7 +504,11 @@ open class DdnActivity : AppCompatActivity() {
     private fun scrubMap(rows: List<Row>, cols: Int): TimelineScrub? {
         val at = ArrayList<Int>(); val day = ArrayList<Long>()
         rows.forEachIndexed { i, r -> if (r is Row.Head) { at += i; day += r.key } }
-        return if (at.isEmpty()) null else TimelineScrub(at.toIntArray(), day.toLongArray(), rows.size, cols)
+        // One day (or none) is not a timeline: there is nowhere to jump, so no handle at all.
+        if (at.size < 2) return null
+        val rowHeight = dp(92)
+        val onScreen = maxOf(1, (resources.displayMetrics.heightPixels * 2 / 3) / rowHeight)
+        return TimelineScrub(at.toIntArray(), day.toLongArray(), rows.size, cols, onScreen)
     }
 
     /** "lis 2024": the month of the row at `position`, for the scrubber's bubble ("Bez daty" for the group without a date). */
@@ -685,6 +689,7 @@ open class DdnActivity : AppCompatActivity() {
         crumbs.visibility = if (!selecting && !gallery && !albumsTab && path.size > 1) View.VISIBLE else View.GONE
         nav.visibility = if (selecting) View.GONE else View.VISIBLE
         swipe.isEnabled = !selecting
+        scrubber.bypass(selecting)
         // The number alone, as in Google Photos ("Zaznaczono: 22" did not fit next to four icons); the full
         // phrase for TalkBack.
         selCount.text = selected.size.toString()
@@ -800,6 +805,7 @@ open class DdnActivity : AppCompatActivity() {
         // The album list has no selection (long press = the album's menu).
         endSelection()
         gridKey = null
+        scrubber.detach()
         rows = emptyList()
         val locked = DdnPrivate.all(this)
         // Private ones last (as in the phone gallery), the rest newest first.
@@ -1199,6 +1205,8 @@ open class DdnActivity : AppCompatActivity() {
     internal fun idOfNameForTest(name: String): String? = itemsNow().firstOrNull { it.name == name }?.id
     internal fun positionOfNameForTest(name: String): Int = rows.indexOfFirst { (it as? Row.Item)?.c?.name == name }
     internal fun scrubberVisibleForTest(): Boolean = scrubber.visibility == View.VISIBLE
+    internal fun scrollGridForTest(position: Int) { (list.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(position, 0) }
+    internal fun takeForTest() = scrubber.takeForTest()
     /** The finger is on the scrubber's handle at `fraction` of the bar (0 top … 1 bottom), still down. */
     internal fun scrubDragForTest(fraction: Float) = scrubber.dragForTest(fraction)
     internal fun scrubReleaseForTest() = scrubber.releaseForTest()
