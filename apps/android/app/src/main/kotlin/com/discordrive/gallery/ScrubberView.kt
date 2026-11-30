@@ -90,7 +90,8 @@ class ScrubberView(context: Context) : View(context) {
         if (list !== rv) { list?.removeOnScrollListener(onScroll); rv.addOnScrollListener(onScroll); list = rv }
         scrub = map
         label = monthLabel
-        visibility = if (map != null && map.headCount > 0) View.VISIBLE else View.GONE
+        // One day is not a timeline: nothing to jump to, no handle.
+        visibility = if (map != null && map.headCount >= 2) View.VISIBLE else View.GONE
         // The grid gets its layout manager right after this: the handle is placed once it is laid out.
         post { follow() }
     }
