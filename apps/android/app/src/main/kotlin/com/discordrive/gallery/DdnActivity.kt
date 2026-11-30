@@ -22,6 +22,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import io.github.magiszonekk.discordrive.core.GalleryBackup
+import io.github.magiszonekk.discordrive.core.GridZoom
 import io.github.magiszonekk.discordrive.core.IndexReplica
 import io.github.magiszonekk.discordrive.core.TimelineScrub
 import kotlin.concurrent.thread
@@ -215,6 +216,7 @@ open class DdnActivity : AppCompatActivity() {
         Insets.apply(root)
 
         list.addOnItemTouchListener(dragSelect)
+        list.addOnItemTouchListener(pinch)
         back = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 // Back while selecting ends the selection; from a folder goes up; from the root of this icon's view
@@ -475,7 +477,7 @@ open class DdnActivity : AppCompatActivity() {
     }
 
     /** Day headers over a newest-first list of media (Gallery, an album), as in the phone's gallery. */
-    private fun withDays(all: List<IndexReplica.Child>): List<Row> {
+    private fun withDays(all: List<IndexReplica.Child>, byMonth: Boolean = false): List<Row> {
         val items = all.sortedByDescending { dateOf(it) }
         val zone = java.time.ZoneId.systemDefault()
         val today = java.time.LocalDate.now(zone)
@@ -484,12 +486,14 @@ open class DdnActivity : AppCompatActivity() {
         for (c in items) {
             val at = dateOf(c)
             val day = if (at > 0) java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate() else null
-            val key = day?.toEpochDay() ?: Long.MIN_VALUE
+            // By month (the grid zoomed out all the way): the key is the month's first day, one header a month.
+            val key = (if (byMonth) day?.withDayOfMonth(1) else day)?.toEpochDay() ?: Long.MIN_VALUE
             if (key != last) {
-                val label = when (day) {
-                    null -> getString(R.string.ddn_no_date)
-                    today -> getString(R.string.date_today)
-                    today.minusDays(1) -> getString(R.string.date_yesterday)
+                val label = when {
+                    day == null -> getString(R.string.ddn_no_date)
+                    byMonth -> java.time.format.DateTimeFormatter.ofPattern("LLLL yyyy", java.util.Locale.getDefault()).format(day).replaceFirstChar { it.uppercase() }
+                    day == today -> getString(R.string.date_today)
+                    day == today.minusDays(1) -> getString(R.string.date_yesterday)
                     else -> java.time.format.DateTimeFormatter.ofPattern(if (day.year == today.year) "EEEE, d MMMM" else "d MMMM yyyy", java.util.Locale.getDefault()).format(day).replaceFirstChar { it.uppercase() }
                 }
                 out += Row.Head(key, label)
@@ -528,14 +532,58 @@ open class DdnActivity : AppCompatActivity() {
     /** Which grid is open (the Gallery, an album): redrawn in place, it keeps its scroll position. */
     private var gridKey: String? = null
 
-    private fun showGrid(s: DdnSession, items: List<IndexReplica.Child>, dates: Map<String, Long>) {
+    /** The step of the grid's density now (the pinch gesture; `GridZoom.levels`). */
+    private fun gridLevel(): Int = GridZoom.resolve(Settings.gridLevel(this), (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt())
+
+    /** The id of the first item on screen (a day header at the top: the item under it); null: nothing there. */
+    private fun firstVisibleId(): String? {
+        var at = (list.layoutManager as? GridLayoutManager)?.findFirstVisibleItemPosition() ?: return null
+        while (at in rows.indices && rows[at] is Row.Head) at++
+        return idAt(at)
+    }
+
+    /**
+     * One step of the pinch: fingers together = smaller cells (the last step groups by month), apart = bigger.
+     * The grid is built again at the new step and scrolls to what was on screen. False: nothing changed (the
+     * end of the steps, no grid open, a selection in progress).
+     */
+    private fun zoomStep(out: Boolean): Boolean {
+        val s = session ?: return false
+        if (gridKey == null || selecting || rows.isEmpty()) return false
+        val now = gridLevel()
+        val next = GridZoom.step(now, out)
+        if (next == now) return false
+        Settings.setGridLevel(this, next)
+        showGrid(s, itemsNow(), taken, firstVisibleId())
+        return true
+    }
+
+    /** Two fingers on the grid: every [GridZoom.IN] / [GridZoom.OUT] of spread is one step; the grid does not scroll meanwhile. */
+    private val pinch = object : RecyclerView.OnItemTouchListener {
+        private var acc = 1f
+        private val detector = android.view.ScaleGestureDetector(this@DdnActivity, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(d: android.view.ScaleGestureDetector): Boolean { acc = 1f; return gridKey != null && !selecting }
+            override fun onScale(d: android.view.ScaleGestureDetector): Boolean {
+                acc *= d.scaleFactor
+                val dir = GridZoom.direction(acc)
+                if (dir != 0) { acc = 1f; zoomStep(out = dir > 0) }
+                return true
+            }
+        }).apply { isQuickScaleEnabled = false }
+        override fun onInterceptTouchEvent(rv: RecyclerView, e: android.view.MotionEvent): Boolean { detector.onTouchEvent(e); return detector.isInProgress }
+        override fun onTouchEvent(rv: RecyclerView, e: android.view.MotionEvent) { detector.onTouchEvent(e) }
+        override fun onRequestDisallowInterceptTouchEvent(disallow: Boolean) {}
+    }
+
+    private fun showGrid(s: DdnSession, items: List<IndexReplica.Child>, dates: Map<String, Long>, anchor: String? = null) {
         taken = dates
-        rows = withDays(items)
+        val level = GridZoom.levels[gridLevel()]
+        rows = withDays(items, level.byMonth)
         keepSelection()
         val key = if (gallery) "gallery" else "album:${album?.first}"
-        val keep = if (key == gridKey) list.layoutManager?.onSaveInstanceState() else null
+        val keep = if (key == gridKey && anchor == null) list.layoutManager?.onSaveInstanceState() else null
         gridKey = key
-        val cols = maxOf(3, resources.displayMetrics.widthPixels / dp(120))
+        val cols = level.columns
         val cell = resources.displayMetrics.widthPixels / cols
         val map = scrubMap(rows, cols)
         scrubMap = map
@@ -605,6 +653,8 @@ open class DdnActivity : AppCompatActivity() {
             }
         }
         keep?.let { list.layoutManager?.onRestoreInstanceState(it) }
+        // Another density: what was on screen stays on screen (its day's header at the top, when it was the first).
+        if (anchor != null) GridZoom.anchorRow(anchor, rows.map { (it as? Row.Item)?.c?.id }).takeIf { it >= 0 }?.let { (list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(it, 0) }
         // An empty filter says so itself (the Gallery's note about private albums would be wrong there).
         if (items.isEmpty() && !(gallery && filter != GalleryBackup.Filter.ALL)) note(getString(if (gallery && DdnPrivate.all(this).isNotEmpty()) R.string.ddn_gallery_empty_private else R.string.ddn_gallery_empty))
     }
@@ -1216,6 +1266,11 @@ open class DdnActivity : AppCompatActivity() {
     /** The month label the bubble shows for the row at `position`. */
     internal fun monthLabelForTest(position: Int): String = scrubMap?.let { monthLabel(it, position) } ?: ""
     internal fun rowCountForTest(): Int = rows.size
+    /** Cells per line of the open grid, the headers' kind (true: months) and the first item on screen. */
+    internal fun columnsForTest(): Int = (list.layoutManager as? GridLayoutManager)?.spanCount ?: -1
+    internal fun byMonthForTest(): Boolean = GridZoom.levels[gridLevel()].byMonth
+    internal fun firstVisibleIdForTest(): String? = firstVisibleId()
+    internal fun headLabelsForTest(): List<String> = rows.mapNotNull { (it as? Row.Head)?.label }
     internal fun headPositionsForTest(): List<Int> = rows.withIndex().filter { it.value is Row.Head }.map { it.index }
     internal fun longPressForTest(position: Int) { startSelection(position); dragging = false }
     /** A tap on the item at `position` (selecting: adds / removes it). */

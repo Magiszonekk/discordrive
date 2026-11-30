@@ -22,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import android.net.Uri
+import android.view.MotionEvent
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.int
@@ -436,6 +437,63 @@ class BrowseUiTest {
         s.onActivity { a -> a.backForTest() }
         s.onActivity { a -> ok = !a.selectingForTest() && !a.selectionBarForTest() && !a.isFinishing }
         r["selBackEnds"] = ok
+    }
+
+    /** Two fingers on the grid, [from] px apart moving to [to] px apart (steps of 10 px), as a user's pinch. */
+    private fun pinch(s: ActivityScenario<DdnActivity>, from: Int, to: Int) {
+        var cx = 0f; var cy = 0f
+        s.onActivity { a -> val l = a.findRecycler()!!; cx = l.width / 2f; cy = l.height / 2f }
+        val t0 = android.os.SystemClock.uptimeMillis()
+        var t = t0
+        fun send(action: Int, span: Int, two: Boolean) {
+            val n = if (two) 2 else 1
+            val props = Array(n) { MotionEvent.PointerProperties().apply { id = it; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+            val coords = Array(n) { MotionEvent.PointerCoords().apply { x = cx + (if (it == 0) -span else span) / 2f; y = cy; pressure = 1f; size = 1f } }
+            val e = MotionEvent.obtain(t0, t, action, n, props, coords, 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            s.onActivity { a -> a.findRecycler()!!.dispatchTouchEvent(e) }
+            e.recycle()
+            t += 16
+        }
+        send(MotionEvent.ACTION_DOWN, from, false)
+        send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), from, true)
+        var span = from
+        val step = if (to > from) 10 else -10
+        while (if (step > 0) span < to else span > to) { span += step; send(MotionEvent.ACTION_MOVE, span, true) }
+        send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), span, true)
+        send(MotionEvent.ACTION_UP, span, false)
+    }
+
+    /**
+     * The pinch on the Gallery's grid: fingers together = more, smaller cells (down to months as headers),
+     * apart = bigger cells again; the first photo on screen stays; the choice is kept per device.
+     */
+    private fun galleryPinch(s: ActivityScenario<DdnActivity>, r: LinkedHashMap<String, Boolean>) {
+        com.discordrive.gallery.Settings.setGridLevel(ctx, -1)
+        s.onActivity { a -> a.showForTest() }
+        r["pinchStart"] = waitUntil { items(s) >= 2 }
+        var cols0 = 0; var first0: String? = null; var days0 = 0
+        s.onActivity { a -> cols0 = a.columnsForTest(); first0 = a.firstVisibleIdForTest(); days0 = a.headLabelsForTest().size }
+        r["pinchDefaultColumns"] = cols0 in 3..6 && com.discordrive.gallery.Settings.gridLevel(ctx) < 0
+        pinch(s, 600, 420)
+        r["pinchTogetherMoreColumns"] = waitUntil { var c = 0; s.onActivity { a -> c = a.columnsForTest() }; c > cols0 || cols0 == 6 }
+        // (The layout after the new grid is built takes a frame: wait for the first photo to be there.)
+        r["pinchKeepsFirstPhoto"] = first0 != null && waitUntil(10_000) { var id: String? = null; s.onActivity { a -> id = a.firstVisibleIdForTest() }; id == first0 }
+        r["pinchStored"] = com.discordrive.gallery.Settings.gridLevel(ctx) >= 0
+        // Together again and again: the last step has a header per month (no \"Today\" any more).
+        repeat(6) { pinch(s, 600, 420) }
+        var byMonth = false; var labels = emptyList<String>(); var today = ""
+        s.onActivity { a -> byMonth = a.byMonthForTest(); labels = a.headLabelsForTest(); today = a.getString(R.string.date_today) }
+        r["pinchMonths"] = byMonth && labels.isNotEmpty() && labels.size <= days0 && today !in labels && labels.all { l -> l == ctx.getString(R.string.ddn_no_date) || l.any { it.isDigit() } }
+        shot("3j-gallery-months")
+        // The grid redrawn (as on returning to it) keeps the step.
+        s.onActivity { a -> a.showForTest() }
+        r["pinchSurvivesRedraw"] = waitUntil { var m = false; s.onActivity { a -> m = a.byMonthForTest() && a.rowCountForTest() > 0 }; m }
+        // Apart: back to days with bigger cells.
+        pinch(s, 400, 600)
+        r["pinchApartBack"] = waitUntil { var m = true; s.onActivity { a -> m = a.byMonthForTest() }; !m }
+        r["pinchApartKeepsFirstPhoto"] = first0 != null && waitUntil(10_000) { var id: String? = null; s.onActivity { a -> id = a.firstVisibleIdForTest() }; id == first0 }
+        com.discordrive.gallery.Settings.setGridLevel(ctx, -1)
+        s.onActivity { a -> a.showForTest() }
     }
 
     /**
@@ -1160,6 +1218,7 @@ class BrowseUiTest {
             Log.i("ddn-ui", "window drawn: $drawn")
             shot("3-gallery")
             gallerySelection(s, sess, r)
+            galleryPinch(s, r)
         }
         filesSelection(r)
         viewer(r)

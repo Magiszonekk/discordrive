@@ -81,6 +81,16 @@ object Settings {
         prefs(context).edit().putBoolean("thumbs", on).apply()
     }
 
+    /**
+     * How dense the Gallery's grid is (this phone only; the pinch gesture): the step of
+     * `GridZoom.levels`, -1 = nothing chosen yet (the width of the screen decides).
+     */
+    fun gridLevel(context: Context): Int = prefs(context).getInt("gridLevel", -1)
+
+    fun setGridLevel(context: Context, level: Int) {
+        prefs(context).edit().putInt("gridLevel", level).apply()
+    }
+
     /** Theme overlay res id for the chosen accent, or null for the default blue. */
     fun accentOverlay(context: Context): Int? =
         ACCENTS.firstOrNull { it.key == accentKey(context) }?.overlayStyle
