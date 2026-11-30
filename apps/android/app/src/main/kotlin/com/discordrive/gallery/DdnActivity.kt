@@ -559,7 +559,9 @@ open class DdnActivity : AppCompatActivity() {
     }
 
     /** Two fingers on the grid: every [GridZoom.IN] / [GridZoom.OUT] of spread is one step; the grid does not scroll meanwhile. */
-    private val pinch = object : RecyclerView.OnItemTouchListener {
+    // (Built on first use: the detector needs the activity's context, which a field initializer does not have yet.)
+    private val pinch by lazy(LazyThreadSafetyMode.NONE) { pinchListener() }
+    private fun pinchListener() = object : RecyclerView.OnItemTouchListener {
         private var acc = 1f
         private val detector = android.view.ScaleGestureDetector(this@DdnActivity, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(d: android.view.ScaleGestureDetector): Boolean { acc = 1f; return gridKey != null && !selecting }
