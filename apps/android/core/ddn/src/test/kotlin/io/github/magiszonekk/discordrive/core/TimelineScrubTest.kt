@@ -93,6 +93,9 @@ class TimelineScrubTest {
     }
 
     @Test fun noHeadersEmptyAndTheTimeZoneFreeDays() {
+        val fits = build(listOf(day(2024, 11, 5) to 2, day(2024, 10, 31) to 2, day(2024, 10, 1) to 2), viewportRows = 31)
+        assertEquals(0, fits.map.positionAt(0f))
+        assertEquals(fits.at.last(), fits.map.positionAt(1f))
         val empty = TimelineScrub(IntArray(0), LongArray(0), 0, 4)
         assertEquals(0, empty.positionAt(0.5f))
         assertEquals(0f, empty.thumbAt(0, 0))

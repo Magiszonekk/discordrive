@@ -72,6 +72,7 @@ class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray
      */
     fun positionAt(fraction: Float): Int {
         if (rowCount == 0) return 0
+        if (room <= 0) return if (fraction > 0.5f) headAt.lastOrNull() ?: rowCount - 1 else 0
         if (headAt.isEmpty()) return ((fraction.coerceIn(0f, 1f) * room).toInt()).coerceIn(0, rowCount - 1)
         val target = Math.round(fraction.coerceIn(0f, 1f) * room).toLong()
         // The last header that starts at or before the target (weights grow with the index).

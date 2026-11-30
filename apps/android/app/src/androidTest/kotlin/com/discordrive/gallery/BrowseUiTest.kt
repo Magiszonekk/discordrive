@@ -388,6 +388,15 @@ class BrowseUiTest {
         var topDay = -1
         s.onActivity { x -> topDay = x.scrubTargetForTest(); x.scrubReleaseForTest() }
         r["scrubberDragTop"] = topDay == 0 && bubble.isNotEmpty()
+        // Taking the handle at the day already on screen must not jump a day or a month.
+        s.onActivity { a -> a.scrollGridForTest(heads[minOf(4, heads.lastIndex)]); a.takeForTest(); a.scrubReleaseForTest() }
+        var firstAfter = -1
+        s.onActivity { a -> firstAfter = a.firstVisibleForTest() }
+        r["scrubberGrabNoJump"] = firstAfter in heads
+        // Albums and Files have no handle: leaving the Gallery detaches its map.
+        s.onActivity { a -> a.showAlbumsForTest() }
+        r["scrubberOffOnAlbums"] = waitUntil(10_000) { var off = false; s.onActivity { a -> off = !a.scrubberVisibleForTest() && a.findRecycler()?.adapter != null }; off }
+        s.onActivity { a -> a.showGalleryForTest() }
         s.onActivity { a -> a.longPressForTest(first) }
         var ok = false
         s.onActivity { a -> ok = a.selectingForTest() && a.selectedForTest().size == 1 && a.selectionBarForTest() && a.selectionTitleForTest() == a.getString(R.string.selection_count, 1) }
