@@ -40,4 +40,7 @@
     <color name="cobalt_scrubber_track">#73080B10</color>
     <color name="cobalt_scrubber_track_rim">#4DFFFFFF</color>
     <color name="cobalt_scrubber_dim">#AEB6C0</color>
+    <!-- The Info sheet's lift over a photo: a soft blue-black fade above its top edge (the sheet's own shadow is
+         lost on a dark photo). The same in both modes, like the scrubber. -->
+    <color name="cobalt_sheet_shade">#66080B10</color>
 </resources>
