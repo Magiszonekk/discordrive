@@ -31,6 +31,14 @@ object Memories {
     }
 
     /**
+     * Whether the cards on the screen already are [cards]. A photo archived or moved out of a card leaves the
+     * card's [Memory.key] as it was (its first photo is unchanged), so the key alone would keep the old card —
+     * with its old count — on the screen until the tab is switched.
+     */
+    fun sameCards(cards: List<Memory>, shown: List<Memory>): Boolean =
+        cards.size == shown.size && cards.zip(shown).all { (a, b) -> a.key == b.key && a.ids == b.ids }
+
+    /**
      * How groups are cut. A pause longer than [gapMs] ends a group; a group longer than [maxDays] is not an event
      * (everyday photos, one after another, would chain for months), so it is cut again at shorter pauses, down to
      * [minGapMs], and what is still too long is dropped. A group needs [minPhotos]; [limit] newest are kept.

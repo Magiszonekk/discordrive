@@ -24,6 +24,7 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import io.github.magiszonekk.discordrive.core.GalleryBackup
 import io.github.magiszonekk.discordrive.core.GridZoom
 import io.github.magiszonekk.discordrive.core.IndexReplica
+import io.github.magiszonekk.discordrive.core.Memories
 import io.github.magiszonekk.discordrive.core.TimelineScrub
 import kotlin.concurrent.thread
 
@@ -716,8 +717,8 @@ open class DdnActivity : AppCompatActivity() {
 
     private fun applyMemories(s: DdnSession, cards: List<DdnMemories.Card>, forView: GalleryView) {
         if (!gallery || galleryView != forView || forView != GalleryView.TIMELINE) return
-        // The same cards = the same photos in each (a photo archived or moved out of a card keeps its key, not its count).
-        if (cards.map { it.memory.key to it.items.map { c -> c.id } } == memoryCards.map { it.memory.key to it.items.map { c -> c.id } }) return
+        // The same cards, with the same photos in each: a photo archived out of a card keeps the card's key.
+        if (Memories.sameCards(cards.map { it.memory }, memoryCards.map { it.memory })) return
         memoryCards = cards
         // A selection or an unbuilt grid: the next drawing picks the cards up (no jump under the finger).
         if (selecting || gridKey == null || filter != GalleryBackup.Filter.ALL) return
