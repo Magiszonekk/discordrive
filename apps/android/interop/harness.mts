@@ -130,7 +130,7 @@ for (const [name, data, pv] of [
 await ts.commitOp({ type: "rename", nodeId: "fold-0000000003", name: "Dokumenty" }, "rename");
 await ts.commitOp({ type: "trash", nodeId: "fold-0000000004" }, "trash");
 
-const row = (n: NodeRecord) => ({ id: n.id, name: n.name, kind: n.kind, parent: n.parentId, size: n.content?.sizeBytes ?? null, ref: n.content?.manifestRef ?? null, sha: n.content?.plaintextSha256 ?? null, at: n.content?.createdAt ?? 0, up: n.content?.uploadId ?? null, th: n.attrs?.thumbHidden ? 1 : 0 });
+const row = (n: NodeRecord) => ({ id: n.id, name: n.name, kind: n.kind, parent: n.parentId, size: n.content?.sizeBytes ?? null, ref: n.content?.manifestRef ?? null, sha: n.content?.plaintextSha256 ?? null, at: n.content?.createdAt ?? 0, up: n.content?.uploadId ?? null, th: n.attrs?.thumbHidden ? 1 : 0, fav: n.attrs?.favorite ? 1 : 0, arc: n.attrs?.archived ? 1 : 0 });
 // The phone's sync core over the RPC (InteropTest.RpcReplica implements IndexReplica with it).
 type Req = { id: number; m: string; a?: unknown };
 let store = initIndex(new MemoryIndexStore());
@@ -267,6 +267,22 @@ async function handle(q: Req): Promise<unknown> {
       after = b.at(-1)!.seq;
     }
     return { found: !!hit, hidden: hit ? t2.store.getNode(hit.id)?.attrs?.thumbHidden === true : null, rules5: raw.filter((e) => e.rulesVersion === 5).length };
+  }
+  // Rules 6: a favourite / archived flag written by this device; the phone must read it after a pull.
+  if (q.m === "attr6") {
+    const a = q.a as { name: string; attr: "favorite" | "archived"; value: boolean };
+    const t2 = await mk();
+    await t2.pull();
+    const hit = [...t2.store.allNodes()].find((n) => n.name === a.name && n.content && !inTrash(t2.store, n.id));
+    if (hit) await t2.commitOp({ type: "set_attr", nodeId: hit.id, attr: a.attr, value: a.value }, "attr6");
+    const raw: { rulesVersion: number }[] = [];
+    for (let after = 0; ; ) {
+      const b = await api.read(after, 1000);
+      if (!b.length) break;
+      raw.push(...b);
+      after = b.at(-1)!.seq;
+    }
+    return { found: !!hit, rules6: raw.filter((e) => e.rulesVersion === 6).length };
   }
   if (q.m === "speed") {
     const x = q.a as { mb: number; ms: number; chunks: number; r429: number };

@@ -61,6 +61,7 @@ import {
   type ArbiterApi,
   type ByteSource,
   type ChildRow,
+  rowAttrs,
   type DriveClient,
   type FolderStats,
   type ListSort,
@@ -1098,7 +1099,7 @@ export class AppCore {
       if (!n || n.trashed) continue;
       const fo = n.kind === "folder" ? 0 : 1;
       const k: K = [fo, by === "size" ? (n.content?.sizeBytes ?? 0) : by === "date" ? (n.content?.createdAt ?? 0) : null, nameKey(n.name), id];
-      all.push({ id, name: n.name, kind: n.kind as "file" | "folder", size: n.content?.sizeBytes ?? null, modifiedAt: n.content?.createdAt ?? null, trashed: false, cursor: JSON.stringify(k), k, ...(n.attrs?.thumbHidden ? { thumbHidden: true as const } : {}) });
+      all.push({ id, name: n.name, kind: n.kind as "file" | "folder", size: n.content?.sizeBytes ?? null, modifiedAt: n.content?.createdAt ?? null, trashed: false, cursor: JSON.stringify(k), k, ...rowAttrs(n.attrs) });
     }
     const c1 = (a: number | string | null, b: number | string | null) => (a === b ? 0 : (a ?? 0) < (b ?? 0) ? -1 : 1);
     // Folders first in either direction; the rest of the key follows the direction.
@@ -1141,7 +1142,7 @@ export class AppCore {
         if (n.kind !== "file" || !n.content || inTrash(tree, n.id) || spaceOf(tree, n.id) !== "gallery") continue;
         if (hide && this.unavailableInfo(n.id)) continue;
         const at = this.descMem.get(n.content.manifestRef)?.taken || n.content.createdAt;
-        all.push({ id: n.id, name: n.name, kind: "file", size: n.content.sizeBytes, modifiedAt: at, trashed: false, cursor: JSON.stringify([1, at, "", n.id]), ...(n.attrs?.thumbHidden ? { thumbHidden: true as const } : {}) });
+        all.push({ id: n.id, name: n.name, kind: "file", size: n.content.sizeBytes, modifiedAt: at, trashed: false, cursor: JSON.stringify([1, at, "", n.id]), ...rowAttrs(n.attrs) });
       }
       const key = (r: ChildRow) => JSON.parse(r.cursor) as [number, number, string, string];
       const sg = asc ? -1 : 1;
@@ -1637,9 +1638,9 @@ export class AppCore {
     void this.descSync();
     const found = searchItems(items, q).slice(0, 500);
     const byId = new Set(found.map((x) => x.id));
-    let hits: { id: string; name: string; kind: "file" | "folder"; parentId: string | null; size: number | null; thumbHidden?: true }[] = found.map((x) => {
+    let hits: { id: string; name: string; kind: "file" | "folder"; parentId: string | null; size: number | null; thumbHidden?: true; favorite?: true; archived?: true }[] = found.map((x) => {
       const n = tree.getNode(x.id)!;
-      return { id: n.id, name: n.name, kind: "file" as const, parentId: n.parentId, size: n.content?.sizeBytes ?? null, ...(n.attrs?.thumbHidden ? { thumbHidden: true as const } : {}) };
+      return { id: n.id, name: n.name, kind: "file" as const, parentId: n.parentId, size: n.content?.sizeBytes ?? null, ...rowAttrs(n.attrs) };
     });
     if (mode.search) for (const h of await mode.search(this.ctx!, q).catch(() => [])) if (!byId.has(h.id)) hits.push(h);
     hits = hits.filter((h) => tree.getNode(h.id) && spaceOf(tree, h.id) === space);
@@ -2403,6 +2404,22 @@ export class AppCore {
         return false;
       });
     return this.attrsKnown;
+  }
+
+  /**
+   * The instance replays rules 6 (favourites and the archive): only then may this device write `favorite` or
+   * `archived`. An older instance refuses such an op and every older client stops at it ("update the app").
+   * Reading them needs nothing: a log without them replays as before.
+   */
+  private attrs6Known: Promise<boolean> | null = null;
+  attrs6Available(): Promise<boolean> {
+    this.attrs6Known ??= getHealth(this.http?.baseUrl ?? this.platform.homeOrigin() ?? "")
+      .then((h) => Number(h.rulesVersion) >= 6)
+      .catch(() => {
+        this.attrs6Known = null;
+        return false;
+      });
+    return this.attrs6Known;
   }
 
   async trash(nodeIds: string | string[]): Promise<OpOutcome> {

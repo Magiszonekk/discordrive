@@ -161,6 +161,8 @@ class JsIndexReplica(private val engine: JsEngine) : IndexReplica {
             createdAt = o["at"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0, parentId = s("parent"),
             trashedAt = o["tat"]?.jsonPrimitive?.content?.toLongOrNull(), uploadId = s("up"),
             thumbHidden = o["th"]?.jsonPrimitive?.content == "1",
+            favorite = o["fav"]?.jsonPrimitive?.content == "1",
+            archived = o["arc"]?.jsonPrimitive?.content == "1",
         )
     }
 
@@ -200,7 +202,7 @@ globalThis.__ddnSafe = (function () {
         var n = t.getNode(id);
         if (!n || n.trashed) continue;
         var c = n.content;
-        list.push({ id: n.id, name: n.name, kind: n.kind, parent: n.parentId, size: c ? c.sizeBytes : null, ref: c ? c.manifestRef : null, sha: c ? c.plaintextSha256 : null, at: c ? c.createdAt : 0, up: c ? c.uploadId : null, th: n.attrs && n.attrs.thumbHidden ? 1 : 0 });
+        list.push({ id: n.id, name: n.name, kind: n.kind, parent: n.parentId, size: c ? c.sizeBytes : null, ref: c ? c.manifestRef : null, sha: c ? c.plaintextSha256 : null, at: c ? c.createdAt : 0, up: c ? c.uploadId : null, th: n.attrs && n.attrs.thumbHidden ? 1 : 0, fav: n.attrs && n.attrs.favorite ? 1 : 0, arc: n.attrs && n.attrs.archived ? 1 : 0 });
       }
       list.sort(function (a, b) {
         if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
@@ -215,8 +217,8 @@ globalThis.__ddnIx = (function () {
   var S = SyncCore, st = S.initIndex(new S.MemoryIndexStore()), snap = null, state = null, mediaCache = null;
   function row(n) {
     var c = n.content;
-    // th: rules 5, the thumbnail is hidden (the type icon is shown instead).
-    return { id: n.id, name: n.name, kind: n.kind, parent: n.parentId, size: c ? c.sizeBytes : null, ref: c ? c.manifestRef : null, sha: c ? c.plaintextSha256 : null, at: c ? c.createdAt : 0, up: c ? c.uploadId : null, th: n.attrs && n.attrs.thumbHidden ? 1 : 0 };
+    // th: rules 5, the thumbnail is hidden (the type icon is shown instead); fav, arc: rules 6, a favourite / archived.
+    return { id: n.id, name: n.name, kind: n.kind, parent: n.parentId, size: c ? c.sizeBytes : null, ref: c ? c.manifestRef : null, sha: c ? c.plaintextSha256 : null, at: c ? c.createdAt : 0, up: c ? c.uploadId : null, th: n.attrs && n.attrs.thumbHidden ? 1 : 0, fav: n.attrs && n.attrs.favorite ? 1 : 0, arc: n.attrs && n.attrs.archived ? 1 : 0 };
   }
   return {
     reset: function () { st = S.initIndex(new S.MemoryIndexStore()); return "ok"; },

@@ -172,4 +172,28 @@ describe("SqliteIndexStore (tree on disk)", () => {
     expect(s.listChildren(ROOT_ID).find((r) => r.id === "b")!.modifiedAt).toBe(1_700_000_000_000);
     expect(s.listChildren(ROOT_ID).find((r) => r.id === "a")!.modifiedAt).toBeNull();
   });
+  it("rows carry the attribute flags (rules 5/6): listChildren and listTimeline, only the set ones", () => {
+    const s = new SqliteIndexStore();
+    const rec = (id: string, attrs?: { thumbHidden?: true; favorite?: true; archived?: true }) => ({
+      id, kind: "file" as const, name: id, parentId: ROOT_ID, trashed: null,
+      created: { seq: 1, deviceId: "d" }, nameChanged: { seq: 1, deviceId: "d" }, placed: { seq: 1, deviceId: "d" },
+      content: { sizeBytes: 1, createdAt: 1_700_000_000_000, manifestRef: `m-${id}`, uploadId: `u-${id}`, chunkCount: 1 } as never,
+      recoveredFrom: null, conflictOf: null, ...(attrs ? { attrs } : {}),
+    });
+    s.putNode(rec("a"));
+    s.putNode(rec("b", { favorite: true }));
+    s.putNode(rec("c", { archived: true, thumbHidden: true }));
+    s.putNode(rec("d", { favorite: true, archived: true }));
+    const flags = (rows: { id: string; thumbHidden?: true; favorite?: true; archived?: true }[]) =>
+      Object.fromEntries(rows.map((r) => [r.id, { th: !!r.thumbHidden, fav: !!r.favorite, arc: !!r.archived }]));
+    const want = {
+      a: { th: false, fav: false, arc: false },
+      b: { th: false, fav: true, arc: false },
+      c: { th: true, fav: false, arc: true },
+      d: { th: false, fav: true, arc: true },
+    };
+    expect(flags(s.listChildren(ROOT_ID))).toEqual(want);
+    expect(flags(s.listTimeline(ROOT_ID))).toEqual(want);
+    expect("favorite" in s.listChildren(ROOT_ID).find((r) => r.id === "a")!).toBe(false);
+  });
 });

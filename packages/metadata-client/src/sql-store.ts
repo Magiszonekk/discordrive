@@ -66,6 +66,19 @@ export interface ChildRow {
   unavailable?: string[];
   /** Rules 5: show the type icon, not the thumbnail (set on any device of the account). */
   thumbHidden?: true;
+  /** Rules 6: a favourite of the account (Gallery). */
+  favorite?: true;
+  /** Rules 6: kept out of the Gallery's timeline (albums and search still show it). */
+  archived?: true;
+}
+
+/** The attribute flags of a node as they appear on a row (only the set ones). */
+export function rowAttrs(a: NodeRecord["attrs"]): Pick<ChildRow, "thumbHidden" | "favorite" | "archived"> {
+  return {
+    ...(a?.thumbHidden ? { thumbHidden: true as const } : {}),
+    ...(a?.favorite ? { favorite: true as const } : {}),
+    ...(a?.archived ? { archived: true as const } : {}),
+  };
 }
 
 export interface FolderStats {
@@ -370,7 +383,7 @@ export class SqlIndexStore implements IndexStore {
         trashed: false,
         cursor: JSON.stringify([1, Number(r.t), "", r.id]),
         ...(r.unav ? { unavailable: JSON.parse(r.unav) as string[] } : {}),
-        ...(n.attrs?.thumbHidden ? { thumbHidden: true as const } : {}),
+        ...rowAttrs(n.attrs),
       };
     });
   }
@@ -554,7 +567,7 @@ export class SqlIndexStore implements IndexStore {
           trashed: n.trashed !== null,
           cursor: JSON.stringify([fo, by === "size" ? Number(r.sz) : by === "date" ? Number(r.mt) : null, r.name_key, r.id]),
           ...(r.unav ? { unavailable: JSON.parse(r.unav) as string[] } : {}),
-          ...(n.attrs?.thumbHidden ? { thumbHidden: true as const } : {}),
+          ...rowAttrs(n.attrs),
         });
       }
     }

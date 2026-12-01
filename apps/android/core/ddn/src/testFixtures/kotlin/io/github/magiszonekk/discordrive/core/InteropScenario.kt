@@ -72,7 +72,7 @@ class InteropScenario(private val rpcUrl: String, private val server: String, pr
         override fun safeChildren(tree: String, parentId: String): List<IndexReplica.Child> = rows(rpc("safeChildren", buildJsonObject { put("tree", tree); put("parent", parentId) }))
         private fun rows(e: JsonElement) = e.jsonArray.map {
             val o = it.jsonObject
-            IndexReplica.Child(o.str("id"), o.str("name"), o.str("kind"), o.longOrNull("size"), o.strOrNull("ref"), o.strOrNull("sha"), o.longOrNull("at") ?: 0, o.strOrNull("parent"), o.longOrNull("tat"), o.strOrNull("up"), o.longOrNull("th") == 1L)
+            IndexReplica.Child(o.str("id"), o.str("name"), o.str("kind"), o.longOrNull("size"), o.strOrNull("ref"), o.strOrNull("sha"), o.longOrNull("at") ?: 0, o.strOrNull("parent"), o.longOrNull("tat"), o.strOrNull("up"), o.longOrNull("th") == 1L, o.longOrNull("fav") == 1L, o.longOrNull("arc") == 1L)
         }
         override fun close() {}
     }
@@ -239,6 +239,19 @@ class InteropScenario(private val rpcUrl: String, private val server: String, pr
         sync.pull()
         results["phoneSeesShownThumb"] = sync.replica.node(gup.nodeId)?.thumbHidden == false &&
             sync.replica.albums(listOf(".jpg"), "gallery").first { it.id == album }.cover.thumbHidden == false
+
+        // 3f. Rules 6: the TS device marks the photo a favourite and archives it (ops of rules 6); the phone reads
+        // both after a pull (in the node, the album's rows and the media list), and sees them cleared again.
+        val f6 = rpc("attr6", buildJsonObject { put("name", "IMG_G1.jpg"); put("attr", "favorite"); put("value", true) }).jsonObject
+        val a6 = rpc("attr6", buildJsonObject { put("name", "IMG_G1.jpg"); put("attr", "archived"); put("value", true) }).jsonObject
+        sync.pull()
+        results["phoneReadsFavArchived"] = f6.getValue("found").jsonPrimitive.boolean && a6.getValue("rules6").jsonPrimitive.int >= 2 &&
+            sync.replica.node(gup.nodeId)?.let { it.favorite && it.archived && !it.thumbHidden } == true &&
+            sync.replica.media(listOf(".jpg"), 100, null, "gallery").first { it.id == gup.nodeId }.let { it.favorite && it.archived }
+        rpc("attr6", buildJsonObject { put("name", "IMG_G1.jpg"); put("attr", "favorite"); put("value", false) })
+        rpc("attr6", buildJsonObject { put("name", "IMG_G1.jpg"); put("attr", "archived"); put("value", false) })
+        sync.pull()
+        results["phoneSeesFavArchivedCleared"] = sync.replica.node(gup.nodeId)?.let { !it.favorite && !it.archived } == true
 
         // A rollback by the server is refused.
         val stale = AccountSync(acct, api, Discord(apiOrigin = discordOrigin.takeUnless { it.isEmpty() || it == "none" }), newReplica(), vaultRevision = sync.vaultRevision + 5)
