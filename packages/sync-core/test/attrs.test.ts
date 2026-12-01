@@ -10,7 +10,9 @@ import {
   canonicalState,
   checkInvariants,
   initIndex,
+  canWriteAttr,
   loadSnapshot,
+  minRulesForAttr,
   MemoryIndexStore,
   Replica,
   replay,
@@ -154,6 +156,19 @@ describe("rules 6: favorite and archived attributes", () => {
     expect(r.enqueue({ type: "group", ops: [hide("file0001"), fav("file0001")] }).rulesVersion).toBe(6);
     // In the Gallery too (6 > 4).
     expect(r.enqueue({ type: "group", ops: [fav("file0001"), { type: "move", nodeId: "file0001", parentId: GALLERY_ID }] }).rulesVersion).toBe(6);
+  });
+
+  it("minRulesForAttr: what an instance must replay before a client may write the attribute", () => {
+    expect(minRulesForAttr("thumbHidden")).toBe(5);
+    expect(minRulesForAttr("favorite")).toBe(6);
+    expect(minRulesForAttr("archived")).toBe(6);
+    // An instance on rules 5 takes the thumbnail attribute but must not be sent favourites or the archive.
+    expect([5, 6].map((v) => canWriteAttr(v, "thumbHidden"))).toEqual([true, true]);
+    expect([4, 5, 6, 7].map((v) => canWriteAttr(v, "favorite"))).toEqual([false, false, true, true]);
+    expect([4, 5, 6, 7].map((v) => canWriteAttr(v, "archived"))).toEqual([false, false, true, true]);
+    expect(canWriteAttr(4, "thumbHidden")).toBe(false);
+    expect(canWriteAttr(Number("6"), "favorite")).toBe(true);
+    expect(canWriteAttr(Number(undefined), "favorite")).toBe(false);
   });
 
   it("favorite, archived: set, clear, later op wins, no notice; kept by rename, move, trash, restore, new version", () => {

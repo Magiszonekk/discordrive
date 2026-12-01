@@ -196,4 +196,43 @@ describe("SqliteIndexStore (tree on disk)", () => {
     expect(flags(s.listTimeline(ROOT_ID))).toEqual(want);
     expect("favorite" in s.listChildren(ROOT_ID).find((r) => r.id === "a")!).toBe(false);
   });
+  it("Gallery timeline leaves archived photos out; views list favourites / the archive; counts agree (rules 6)", () => {
+    const s = new SqliteIndexStore();
+    const folder = (id: string, parentId: string) => ({
+      id, kind: "folder" as const, name: id, parentId, trashed: null,
+      created: { seq: 1, deviceId: "d" }, nameChanged: { seq: 1, deviceId: "d" }, placed: { seq: 1, deviceId: "d" },
+      content: null, recoveredFrom: null, conflictOf: null,
+    });
+    const photo = (id: string, parentId: string, at: number, attrs?: { favorite?: true; archived?: true }) => ({
+      ...folder(id, parentId), kind: "file" as const,
+      content: { sizeBytes: 10, createdAt: at, manifestRef: `m-${id}`, uploadId: `u-${id}`, chunkCount: 1 } as never,
+      ...(attrs ? { attrs } : {}),
+    });
+    s.putNode(folder("gallery", ROOT_ID));
+    s.putNode(folder("album", "gallery"));
+    s.putNode(photo("p1", "gallery", 1000));
+    s.putNode(photo("p2", "gallery", 2000, { favorite: true }));
+    s.putNode(photo("p3", "album", 3000, { archived: true }));
+    s.putNode(photo("p4", "album", 4000, { favorite: true, archived: true }));
+    s.putNode(photo("p5", "album", 5000));
+    const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
+    // The timeline (newest first): no archived photo, the favourite stays.
+    expect(ids(s.listTimeline("gallery", { skipArchived: true }))).toEqual(["p5", "p2", "p1"]);
+    expect(s.subtreeTotals("gallery", { skipArchived: true })).toEqual({ files: 3, bytes: 30 });
+    // Without the flag nothing is hidden (an album, search and the rest read everything).
+    expect(ids(s.listTimeline("gallery"))).toEqual(["p5", "p4", "p3", "p2", "p1"]);
+    expect(ids(s.listTimeline("album", { direct: true }))).toEqual(["p5", "p4", "p3"]);
+    expect(s.subtreeTotals("gallery")).toEqual({ files: 5, bytes: 50 });
+    // Views.
+    expect(ids(s.listTimeline("gallery", { view: "favorites" }))).toEqual(["p4", "p2"]);
+    expect(ids(s.listTimeline("gallery", { view: "archive" }))).toEqual(["p4", "p3"]);
+    expect(s.subtreeTotals("gallery", { view: "favorites" })).toEqual({ files: 2, bytes: 20 });
+    expect(s.subtreeTotals("gallery", { view: "archive" })).toEqual({ files: 2, bytes: 20 });
+    // Paging by keyset inside a view.
+    const first = s.listTimeline("gallery", { view: "archive", limit: 1 });
+    expect(ids(first)).toEqual(["p4"]);
+    expect(ids(s.listTimeline("gallery", { view: "archive", limit: 5, after: first[0]!.cursor }))).toEqual(["p3"]);
+    // The row says what it is.
+    expect(s.listTimeline("gallery", { view: "archive" }).map((r) => [r.id, !!r.favorite, !!r.archived])).toEqual([["p4", true, true], ["p3", false, true]]);
+  });
 });

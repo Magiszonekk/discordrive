@@ -172,6 +172,14 @@ export type NodeAttr = keyof NodeAttrs;
 export const NODE_ATTRS: readonly NodeAttr[] = ["thumbHidden", "favorite", "archived"];
 /** Rules 6 added `favorite` and `archived`; a `set_attr` of one of them needs rules 6. */
 export const RULES6_ATTRS: readonly NodeAttr[] = ["favorite", "archived"];
+/** The lowest rules version an instance must replay for a client to write `attr` (older ones refuse the op). */
+export function minRulesForAttr(attr: NodeAttr): number {
+  return RULES6_ATTRS.includes(attr) ? 6 : 5;
+}
+/** Whether an instance replaying rules `instanceRules` accepts a `set_attr` of `attr` from this client. */
+export function canWriteAttr(instanceRules: number, attr: NodeAttr): boolean {
+  return Number(instanceRules) >= minRulesForAttr(attr);
+}
 
 export type UploadStatus =
   /** upload_begin applied, fragments may be in flight. */
