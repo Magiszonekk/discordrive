@@ -1212,12 +1212,12 @@ class BrowseUiTest {
             r["memoryArchiveOne"] = s.setAttr(listOf(node2!!.id), "archived", true) == "applied"
             sc.onActivity { a -> a.refreshForTest() }
             r["memoryCountDropsWhenOneArchived"] = waitUntil(20_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.any { it.first == "2 lata temu" && it.second == 1 } }
-            s.setAttr(listOf(node2.id), "archived", false)
-            // Archived: not a memory (the Gallery's timeline leaves it out).
+            // Both archived: not a memory (the Gallery's timeline leaves it out).
             r["memoryArchive"] = s.setAttr(listOf(node!!.id), "archived", true) == "applied"
             sc.onActivity { a -> a.refreshForTest() }
             r["memoryGoneWhenArchived"] = waitUntil(20_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.none { it.first == "2 lata temu" } }
             s.setAttr(listOf(node.id), "archived", false)
+            s.setAttr(listOf(node2.id), "archived", false)
         }
         f.delete(); f2.delete()
     }
