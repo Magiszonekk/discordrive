@@ -1324,6 +1324,13 @@ async function renderNow() {
   const filesPage = document.querySelector<HTMLElement>("[data-page=files]")!;
   if (underGallery) filesPage.dataset.space = "gallery";
   else delete filesPage.dataset.space;
+  // Favorites and the archive list photos that live elsewhere in the Gallery: nothing is added or made there
+  // (an upload from a view would land in the Gallery's root, a new album would sit in no view). Set at once,
+  // before the list is read, so the controls never flash.
+  const inView = !!galleryView();
+  $("new-folder").hidden = inView;
+  ui("upload-btn").hidden = inView;
+  ui("dropzone").hidden = inView;
   if (underGallery) filesPage.dataset.galleryAt = path.length === 1 ? "root" : "album";
   else delete filesPage.dataset.galleryAt;
   renderCrumbs(path);
@@ -1887,6 +1894,7 @@ function wireFilesPage() {
     e.preventDefault();
     depth = 0;
     zone.classList.remove("over");
+    if (galleryView()) return; // a view only lists: files dropped on it are not taken
     const files = [...(e.dataTransfer?.files ?? [])];
     // Desktop: files and whole folders straight from disk (the agent reads them; nothing is copied here).
     if (desktop) void uploadPathsFromDrop(desktop.pathsOf(files), files);
@@ -2536,8 +2544,8 @@ function refresh() {
 }
 function filesEntries(): MenuEntry[] {
   return [
-    ...(searchQ ? [] : [{ ic: "folder-plus", label: t("files.newFolder"), key: "new-folder", run: () => $("new-folder").click() }]),
-    { ic: "upload", label: t("files.upload"), key: "upload", run: () => (channelsOk ? $<HTMLInputElement>("file").click() : toast(t("err.need_channel"), "err")) },
+    ...(searchQ || galleryView() ? [] : [{ ic: "folder-plus", label: t("files.newFolder"), key: "new-folder", run: () => $("new-folder").click() }]),
+    ...(galleryView() ? [] : [{ ic: "upload", label: t("files.upload"), key: "upload", run: () => (channelsOk ? $<HTMLInputElement>("file").click() : toast(t("err.need_channel"), "err")) }]),
     { ic: "check-square", label: t("menu.selectAll"), key: "select-all", run: selectAllRows },
     ...viewEntries(true),
   ];
