@@ -428,7 +428,7 @@ open class DdnActivity : AppCompatActivity() {
             if (DdnTaken.fillMissing(this, s, items) == 0) return@thread
             val dates = DdnTaken.takenAll(this, s.acct.accountId)
             // What was learned moves photos to other days: the memories are worked out again.
-            val cards = if (wasGallery && galleryView == GalleryView.TIMELINE) runCatching { DdnMemories.cards(this, s, items, dates, fresh = true) }.getOrNull() else null
+            val cards = if (wasGallery && galleryView == GalleryView.TIMELINE) runCatching { DdnMemories.cards(this, s, items, dates) }.getOrNull() else null
             main.post {
                 // The Gallery redraws what it shows (the phone's photos too), an album its items.
                 if (cards != null && gallery && galleryView == GalleryView.TIMELINE) memoryCards = cards
@@ -715,6 +715,7 @@ open class DdnActivity : AppCompatActivity() {
     }
 
     private fun applyMemories(s: DdnSession, cards: List<DdnMemories.Card>, forView: GalleryView) {
+        android.util.Log.i("ddn-ui", "memories apply: ${cards.size} cards, shown ${memoryCards.size}, view $forView/$galleryView gallery=$gallery")
         if (!gallery || galleryView != forView || forView != GalleryView.TIMELINE) return
         if (cards.map { it.memory.key } == memoryCards.map { it.memory.key }) return
         memoryCards = cards

@@ -22,28 +22,24 @@ object DdnMemories {
     private const val POOL = 500_000
 
     private data class Key(val account: String, val headSeq: Long, val dates: Int, val locked: Int, val day: LocalDate, val shown: Int)
-    private class Kept(val key: Key, val cards: List<Card>, val at: Long)
+    private class Kept(val key: Key, val cards: List<Card>)
+    /** The last result: the screen asks again on every redraw (a progress ring ticking), the index is the same then. */
     @Volatile private var last: Kept? = null
-
-    /** A library growing under a running upload changes the index on every photo: the cards are not redone more often than this. */
-    private const val KEEP_MS = 60_000L
 
     /**
      * Off the main thread. [shown] = what the Gallery loaded (up to [SHOWN] newest); a longer timeline is read again in
      * full, since "on this day" is mostly from years back. [dates]: manifestRef → taken (0 = none).
      */
-    fun cards(c: Context, s: DdnSession, shown: List<IndexReplica.Child>, dates: Map<String, Long>, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault(), fresh: Boolean = false): List<Card> {
+    fun cards(c: Context, s: DdnSession, shown: List<IndexReplica.Child>, dates: Map<String, Long>, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): List<Card> {
         val locked = DdnPrivate.all(c)
         val key = Key(s.acct.accountId, s.headSeq, dates.size, locked.hashCode(), today, shown.size)
-        val now = System.currentTimeMillis()
-        last?.let {
-            if (it.key == key) return it.cards
-            // The same account and day, the index only grew: the cards of a minute ago do.
-            if (!fresh && it.key.account == key.account && it.key.day == key.day && it.key.locked == key.locked && now - it.at < KEEP_MS) return it.cards
-        }
+        last?.let { if (it.key == key) return it.cards }
         val pool = if (shown.size < SHOWN) shown else s.media(POOL, null, locked, GalleryView.TIMELINE)
         val out = build(pool, dates, today, zone)
-        last = Kept(key, out, now)
+        val zoneNow = ZoneId.systemDefault()
+        android.util.Log.i("ddn-ui", "memories: zone $zoneNow, dated days ${pool.mapNotNull { p -> p.manifestRef?.let { dates[it] }?.takeIf { it > 0 } }.map { java.time.Instant.ofEpochMilli(it).atZone(zoneNow).toLocalDate() }.distinct().take(8)}")
+        android.util.Log.i("ddn-ui", "memories: ${pool.size} photos, ${pool.count { p -> p.manifestRef?.let { dates[it] ?: 0L }?.let { it > 0 } == true }} dated, ${out.size} cards for $today")
+        last = Kept(key, out)
         return out
     }
 
