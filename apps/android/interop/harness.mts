@@ -163,8 +163,10 @@ function core(q: Req): unknown {
     case "sha": return sha(canonicalState(store));
     case "children": return [...store.childIds(q.a as string)].map((id) => store.getNode(id)!).filter((n) => !n.trashed).map(row);
     case "media": {
-      const { e: ex, s: sp } = Array.isArray(q.a) ? { e: q.a as string[], s: undefined } : (q.a as { e: string[]; s?: string });
-      return [...store.allNodes()].filter((n) => n.kind === "file" && n.content && !inTrash(store, n.id) && ex.some((e) => n.name.toLowerCase().endsWith(e)) && (!sp || spaceOf(store, n.id) === sp)).sort((a, b) => b.content!.createdAt - a.content!.createdAt).map(row);
+      const { e: ex, s: sp, v: vw } = Array.isArray(q.a) ? { e: q.a as string[], s: undefined, v: undefined } : (q.a as { e: string[]; s?: string; v?: string });
+      // view (rules 6): "timeline" leaves archived photos out; "favorites" / "archive" keep only those.
+      const inView = (n: NodeRecord) => (vw === "timeline" ? !n.attrs?.archived : vw === "favorites" ? !!n.attrs?.favorite : vw === "archive" ? !!n.attrs?.archived : true);
+      return [...store.allNodes()].filter((n) => n.kind === "file" && n.content && !inTrash(store, n.id) && ex.some((e) => n.name.toLowerCase().endsWith(e)) && (!sp || spaceOf(store, n.id) === sp) && inView(n)).sort((a, b) => b.content!.createdAt - a.content!.createdAt).map(row);
     }
     case "trash":
       return [...store.allNodes()]
@@ -283,6 +285,20 @@ async function handle(q: Req): Promise<unknown> {
       after = b.at(-1)!.seq;
     }
     return { found: !!hit, rules6: raw.filter((e) => e.rulesVersion === 6).length };
+  }
+  if (q.m === "attr6read") {
+    const a = q.a as { name: string };
+    const t2 = await mk();
+    await t2.pull();
+    const hit = [...t2.store.allNodes()].find((n) => n.name === a.name && n.content && !inTrash(t2.store, n.id));
+    const raw: { rulesVersion: number }[] = [];
+    for (let after = 0; ; ) {
+      const b = await api.read(after, 1000);
+      if (!b.length) break;
+      raw.push(...b);
+      after = b.at(-1)!.seq;
+    }
+    return { favorite: hit?.attrs?.favorite === true, archived: hit?.attrs?.archived === true, rules6: raw.filter((e) => e.rulesVersion === 6).length };
   }
   if (q.m === "speed") {
     const x = q.a as { mb: number; ms: number; chunks: number; r429: number };

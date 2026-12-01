@@ -44,6 +44,10 @@ open class DdnActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var nav: BottomNavigationView
     private var gallery = false
+    /** The Gallery tab shows the timeline, or (rules 6) the favourites or the archive. */
+    private var galleryView = GalleryView.TIMELINE
+    /** The phone's own photos are readable here (the backup bar is there): the Gallery's ⋮ keeps its filter then. */
+    private var phoneBar = false
     /** The Albums tab; `album` = the open album (folder ID, name) or null for the album list. */
     private var albumsTab = false
     private var album: Pair<String, String>? = null
@@ -102,6 +106,7 @@ open class DdnActivity : AppCompatActivity() {
 
         // Recreated (the system font size or the theme changed): the same tab, folder and selection as before.
         gallery = savedInstanceState?.getBoolean("gallery") == true
+        galleryView = savedInstanceState?.getString("galleryView")?.let { k -> GalleryView.values().firstOrNull { it.name == k && it != GalleryView.ALL } } ?: GalleryView.TIMELINE
         albumsTab = savedInstanceState?.getBoolean("albumsTab") == true
         album = savedInstanceState?.getString("albumId")?.let { it to (savedInstanceState.getString("albumName") ?: "") }
         if (savedInstanceState != null) {
@@ -152,7 +157,7 @@ open class DdnActivity : AppCompatActivity() {
             setBackgroundColor(getColor(R.color.cobalt_paper))
             tag = DdnSafeActivity.NAV_TAG
             selectedItemId = if (albumsTab) 3 else if (gallery) 2 else 1
-            setOnItemSelectedListener { endSelection(); gallery = it.itemId == 2; albumsTab = it.itemId == 3; album = null; show(); true }
+            setOnItemSelectedListener { endSelection(); gallery = it.itemId == 2; albumsTab = it.itemId == 3; album = null; galleryView = GalleryView.TIMELINE; show(); true }
         }
         bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         bar.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -231,6 +236,7 @@ open class DdnActivity : AppCompatActivity() {
                 // it closes only this task.
                 if (selecting) endSelection()
                 else if (albumsTab && album != null) { album = null; show() }
+                else if (gallery && galleryView != GalleryView.TIMELINE) { galleryView = GalleryView.TIMELINE; show() }
                 else if (!gallery && !albumsTab && path.size > 1) { path.removeAt(path.size - 1); show() } else finish()
             }
         }
@@ -263,6 +269,7 @@ open class DdnActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("gallery", gallery)
+        outState.putString("galleryView", galleryView.name)
         outState.putBoolean("albumsTab", albumsTab)
         album?.let { outState.putString("albumId", it.first); outState.putString("albumName", it.second) }
         outState.putBoolean("selecting", selecting)
@@ -331,7 +338,7 @@ open class DdnActivity : AppCompatActivity() {
         thumbsOn = com.discordrive.gallery.Settings.thumbsOn(this)
         title.text = when {
             albumsTab -> album?.second ?: getString(R.string.ddn_albums)
-            gallery -> getString(R.string.ddn_gallery)
+            gallery -> when (galleryView) { GalleryView.FAVORITES -> getString(R.string.ddn_favorites); GalleryView.ARCHIVE -> getString(R.string.ddn_archive); else -> getString(R.string.ddn_gallery) }
             path.size == 1 -> ui.brand()
             else -> path.last().second
         }
@@ -342,7 +349,7 @@ open class DdnActivity : AppCompatActivity() {
         status.text = s.lastError?.let { if (io.github.magiszonekk.discordrive.core.ErrorText.needsUpdate(it)) getString(R.string.ddn_err_update) else getString(R.string.ddn_offline, DdnErrors.bare(this, it)) } ?: ""
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
         if (!gallery) galleryMore.visibility = View.GONE
-        if (!gallery) { backupBar.visibility = View.GONE; legendCard.visibility = View.GONE; entries = emptyMap() }
+        if (!gallery || galleryView != GalleryView.TIMELINE) { backupBar.visibility = View.GONE; legendCard.visibility = View.GONE; entries = emptyMap() }
         thread {
             if (albumsTab) {
                 val open = album
@@ -355,19 +362,22 @@ open class DdnActivity : AppCompatActivity() {
                     main.post { if (albumsTab && album == null) showAlbums(s, albums) }
                 }
             } else if (gallery) {
-                val account = s.media(5000, null, DdnPrivate.all(this))
+                val shownView = galleryView
+                val account = s.media(5000, null, DdnPrivate.all(this), shownView)
                 val dates = DdnTaken.takenAll(this, s.acct.accountId)
-                // The phone's own photos next to the account's, each with the state of its copy.
-                val view = runCatching { DdnGalleryState.build(this, s, account, sendingName) }.onFailure { android.util.Log.w("ddn-ui", "gallery state: ${it.message}") }.getOrNull() ?: DdnGalleryState.plain(account)
+                // The phone's own photos next to the account's, each with the state of its copy (the timeline only:
+                // Favorites and Archive list the account's photos).
+                val view = (if (shownView != GalleryView.TIMELINE) null else runCatching { DdnGalleryState.build(this, s, account, sendingName) }.onFailure { android.util.Log.w("ddn-ui", "gallery state: ${it.message}") }.getOrNull()) ?: DdnGalleryState.plain(account)
                 val all = view.entries
                 main.post {
-                    if (!gallery) return@post
+                    if (!gallery || galleryView != shownView) return@post
+                    phoneBar = view.bar != null
                     val shown = GalleryBackup.filter(all, if (view.bar == null) GalleryBackup.Filter.ALL else filter)
                     entries = all.associateBy { it.item.id }
                     galleryShown = shown.map { it.item }
                     paintBackupBar(view.bar)
                     // The filter needs the phone's photos (no access: nothing to filter by).
-                    galleryMore.visibility = if (view.bar != null) View.VISIBLE else View.GONE
+                    galleryMore.visibility = if (view.bar != null || s.attrs6Known) View.VISIBLE else View.GONE
                     if (view.bar == null && filter != GalleryBackup.Filter.ALL) { filter = GalleryBackup.Filter.ALL; galleryShown = all.map { it.item } }
                     showGrid(s, galleryShown, dates)
                     fillTaken(s, account, dates)
@@ -596,7 +606,7 @@ open class DdnActivity : AppCompatActivity() {
         val level = GridZoom.levels[gridLevel()]
         rows = withDays(items, level.byMonth)
         keepSelection()
-        val key = if (gallery) "gallery" else "album:${album?.first}"
+        val key = if (gallery) "gallery:$galleryView" else "album:${album?.first}"
         val keep = if (key == gridKey && anchor == null) list.layoutManager?.onSaveInstanceState() else null
         gridKey = key
         val cols = gridColumns(level)
@@ -850,6 +860,14 @@ open class DdnActivity : AppCompatActivity() {
         if (s.gallerySpaceKnown) {
             if (inGallery) items += getString(R.string.ddn_to_drive) to { DdnPick.driveFolder(this, s) { to -> move(cs, to, getString(R.string.ddn_moved_to_drive)) } }
             else if (cs.all { it.isFolder || DdnSession.isImage(it.name) || DdnSession.isVideo(it.name) }) items += getString(R.string.ddn_to_gallery) to { move(cs, s.galleryRoot, getString(R.string.ddn_moved_to_gallery)) }
+        }
+        if (s.attrs6Known && inGallery && media.isNotEmpty()) {
+            // Favorites and the archive are the Gallery's (rules 6): as on the web, "add" while any selected photo
+            // is not marked yet, else "remove".
+            val fav = media.any { !it.favorite }
+            val arc = media.any { !it.archived }
+            items += getString(if (fav) R.string.ddn_fav_add else R.string.ddn_fav_remove) to { setAttr(media.filter { it.favorite != fav }.ifEmpty { media }, "favorite", fav) }
+            items += getString(if (arc) R.string.ddn_arc_add else R.string.ddn_arc_remove) to { setAttr(media.filter { it.archived != arc }.ifEmpty { media }, "archived", arc) }
         }
         if (s.attrsKnown && media.isNotEmpty()) {
             // Mixed: hide the visible ones (as on the web); all hidden already: show them.
@@ -1152,20 +1170,61 @@ open class DdnActivity : AppCompatActivity() {
 
     /** The Gallery's ⋮: what to show (all / only on the phone / only in the account), the legend. */
     private fun galleryMenu(anchor: View) {
+        val s = session ?: return
         val pm = androidx.appcompat.widget.PopupMenu(this, anchor, Gravity.END)
-        val sub = pm.menu.addSubMenu(0, 0, 0, R.string.ddn_gb_filter)
         val fs = listOf(GalleryBackup.Filter.ALL to R.string.ddn_gb_filter_all, GalleryBackup.Filter.PHONE_ONLY to R.string.ddn_gb_filter_phone, GalleryBackup.Filter.ACCOUNT_ONLY to R.string.ddn_gb_filter_account)
-        fs.forEachIndexed { i, (f, label) -> sub.add(1, 10 + i, i, label).apply { isCheckable = true; isChecked = f == filter } }
-        sub.setGroupCheckable(1, true, true)
-        pm.menu.add(0, 1, 1, R.string.ddn_gb_legend)
+        // Rules 6: the views of the Gallery (the instance must replay them); the timeline's own entries only there.
+        if (s.attrs6Known) {
+            if (galleryView != GalleryView.TIMELINE) pm.menu.add(0, 2, 0, R.string.ddn_gallery)
+            if (galleryView != GalleryView.FAVORITES) pm.menu.add(0, 3, 1, R.string.ddn_favorites)
+            if (galleryView != GalleryView.ARCHIVE) pm.menu.add(0, 4, 2, R.string.ddn_archive)
+        }
+        if (galleryView == GalleryView.TIMELINE && phoneBar) {
+            val sub = pm.menu.addSubMenu(0, 0, 3, R.string.ddn_gb_filter)
+            fs.forEachIndexed { i, (f, label) -> sub.add(1, 10 + i, i, label).apply { isCheckable = true; isChecked = f == filter } }
+            sub.setGroupCheckable(1, true, true)
+            pm.menu.add(0, 1, 4, R.string.ddn_gb_legend)
+        }
         pm.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> showLegend()
+                2 -> openGalleryView(GalleryView.TIMELINE)
+                3 -> openGalleryView(GalleryView.FAVORITES)
+                4 -> openGalleryView(GalleryView.ARCHIVE)
                 in 10..12 -> setFilter(fs[item.itemId - 10].first)
             }
             true
         }
         pm.show()
+    }
+
+    private fun openGalleryView(v: GalleryView) {
+        if (!gallery || v == galleryView) return
+        endSelection()
+        galleryView = v
+        show()
+    }
+
+    /**
+     * Favorite / archive (rules 6) for photos and videos, on every device of the account: the selection's ⋮ menu and
+     * the viewer. Only on the account's own files (not the phone's not-yet-copied ones) and only when the instance
+     * replays rules 6 (an older one would refuse the op; older apps stop at it).
+     */
+    private fun setAttr(cs: List<IndexReplica.Child>, attr: String, on: Boolean) {
+        val s = session ?: return
+        if (cs.isEmpty()) return
+        thread {
+            val r = runCatching { s.setAttr(cs.map { it.id }, attr, on) }
+            main.post {
+                r.onSuccess {
+                    val fav = attr == "favorite"
+                    toast(if (cs.size == 1) getString(if (fav) (if (on) R.string.ddn_fav_done else R.string.ddn_fav_undone) else (if (on) R.string.ddn_arc_done else R.string.ddn_arc_undone))
+                          else plq(if (fav) (if (on) R.plurals.ddn_fav_done_n else R.plurals.ddn_fav_undone_n) else (if (on) R.plurals.ddn_arc_done_n else R.plurals.ddn_arc_undone_n), cs.size, cs.size))
+                    endSelection()
+                }.onFailure { note(DdnErrors.text(this, it)) }
+                show()
+            }
+        }
     }
 
     private fun showLegend() {

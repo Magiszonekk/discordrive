@@ -30,6 +30,9 @@ import java.util.concurrent.Future
  * the lists show at once without the network; then the log tail is pulled. No local copy: a join from the
  * snapshot on Discord. Every call that touches the index goes through [ix] (its thread).
  */
+/** Which photos of the Gallery a list shows (rules 6): the timeline without the archive, the favourites, the archive, or all. */
+enum class GalleryView(val key: String?) { TIMELINE("timeline"), FAVORITES("favorites"), ARCHIVE("archive"), ALL(null) }
+
 class DdnSession private constructor(private val app: Context, val acct: AccountState) {
     private val thread = Executors.newSingleThreadExecutor { r -> Thread(r, "ddn-index") }
     private lateinit var replica: IndexReplica
@@ -110,6 +113,7 @@ class DdnSession private constructor(private val app: Context, val acct: Account
             // Whether the account has the Gallery space: asked here (off the main thread), read by the menus.
             sync.galleryAvailable()
             sync.attrsAvailable()
+            sync.attrs6Available()
         } catch (e: Exception) {
             lastError = e.message
             Log.w(TAG, "refresh: ${e.message}")
@@ -161,9 +165,11 @@ class DdnSession private constructor(private val app: Context, val acct: Account
 
     fun children(folderId: String): List<IndexReplica.Child> = ix { it.children(folderId) }
     /** The Gallery: media outside the trash, without those inside private folders of this phone (`locked`). */
-    fun media(limit: Int, after: Pair<Long, String>?, locked: Set<String> = emptySet()): List<IndexReplica.Child> = ix { r ->
+    fun media(limit: Int, after: Pair<Long, String>?, locked: Set<String> = emptySet(), view: GalleryView? = null): List<IndexReplica.Child> = ix { r ->
         // With the Gallery space (rules 4): the Gallery shows only its own photos (the Drive's stay in Files).
-        val all = r.media(MEDIA_EXT, if (locked.isEmpty()) limit else limit * 2, after, if (gallerySpace) "gallery" else null)
+        // Rules 6: its timeline leaves archived photos out (`view` null here = the timeline); Favorites and Archive
+        // list their own. Callers that mean "every photo" (search, AI, the system file picker) pass GalleryView.ALL.
+        val all = r.media(MEDIA_EXT, if (locked.isEmpty()) limit else limit * 2, after, if (gallerySpace) "gallery" else null, (view ?: GalleryView.TIMELINE).key)
         if (locked.isEmpty()) all else {
             val parents = HashMap<String, String?>()
             val up = { id: String -> parents.getOrPut(id) { r.node(id)?.parentId } }
@@ -246,6 +252,10 @@ class DdnSession private constructor(private val app: Context, val acct: Account
     fun setThumbHidden(ids: List<String>, hidden: Boolean): String = op { sync.setThumbHidden(ids, hidden) }
     /** The instance knows file attributes (rules 5): only then the menu offers Hide thumbnail. UI thread: known only. */
     val attrsKnown: Boolean get() = sync.attrsKnown == true
+    /** Favorite / archive (rules 6): set or clear for files, on every device of the account. Refused below rules 6. */
+    fun setAttr(ids: List<String>, attr: String, value: Boolean): String = op { sync.setAttr(ids, attr, value) }
+    /** The instance replays rules 6: only then may this phone write a favorite or an archive (and show their views). UI thread: known only. */
+    val attrs6Known: Boolean get() = sync.attrs6Known == true
     /** Move into a folder; into [galleryRoot] / an album = "Move to the Gallery", into a Drive folder = "Move to the Drive". */
     fun move(ids: List<String>, parentId: String): String = op { sync.move(ids, parentId) }
     fun restore(ids: List<String>): String = op { sync.restore(ids) }

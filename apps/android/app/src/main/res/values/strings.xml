@@ -689,6 +689,40 @@ Tekst: %3$s</string>
     <string name="ddn_select_all">Zaznacz wszystko</string>
     <string name="ddn_move_to">Przenieś do…</string>
     <string name="ddn_moved">Przeniesiono.</string>
+    <string name="ddn_favorites">Ulubione</string>
+    <string name="ddn_archive">Archiwum</string>
+    <string name="ddn_fav_add">Dodaj do ulubionych</string>
+    <string name="ddn_fav_remove">Usuń z ulubionych</string>
+    <string name="ddn_fav_done">Dodano do ulubionych na wszystkich Twoich urządzeniach</string>
+    <string name="ddn_fav_undone">Usunięto z ulubionych</string>
+    <string name="ddn_arc_add">Archiwizuj</string>
+    <string name="ddn_arc_remove">Przywróć z archiwum</string>
+    <string name="ddn_arc_done">Zarchiwizowano: poza osią czasu, nadal w albumach i wyszukiwaniu</string>
+    <string name="ddn_arc_undone">Wróciło na oś czasu</string>
+    <plurals name="ddn_fav_done_n">
+        <item quantity="one">%d zdjęcie dodane do ulubionych</item>
+        <item quantity="few">%d zdjęcia dodane do ulubionych</item>
+        <item quantity="many">%d zdjęć dodanych do ulubionych</item>
+        <item quantity="other">%d zdjęcia dodane do ulubionych</item>
+    </plurals>
+    <plurals name="ddn_fav_undone_n">
+        <item quantity="one">%d zdjęcie usunięte z ulubionych</item>
+        <item quantity="few">%d zdjęcia usunięte z ulubionych</item>
+        <item quantity="many">%d zdjęć usuniętych z ulubionych</item>
+        <item quantity="other">%d zdjęcia usunięte z ulubionych</item>
+    </plurals>
+    <plurals name="ddn_arc_done_n">
+        <item quantity="one">%d zdjęcie zarchiwizowane</item>
+        <item quantity="few">%d zdjęcia zarchiwizowane</item>
+        <item quantity="many">%d zdjęć zarchiwizowanych</item>
+        <item quantity="other">%d zdjęcia zarchiwizowane</item>
+    </plurals>
+    <plurals name="ddn_arc_undone_n">
+        <item quantity="one">%d zdjęcie wróciło na oś czasu</item>
+        <item quantity="few">%d zdjęcia wróciły na oś czasu</item>
+        <item quantity="many">%d zdjęć wróciło na oś czasu</item>
+        <item quantity="other">%d zdjęcia wróciły na oś czasu</item>
+    </plurals>
     <string name="ddn_thumbs_hide">Ukryj miniatury</string>
     <string name="ddn_thumbs_show">Pokaż miniatury</string>
     <plurals name="ddn_thumbs_hidden">

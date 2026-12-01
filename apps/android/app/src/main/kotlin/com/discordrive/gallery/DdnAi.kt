@@ -276,7 +276,7 @@ object DdnAi {
     /** Media of the account to describe (photos; private albums only when allowed). */
     fun candidates(c: Context, s: DdnSession): List<IndexReplica.Child> {
         val locked = if (privateAllowed(c)) emptySet() else DdnPrivate.all(c)
-        return s.media(100_000, null, locked).filter { DdnSession.isImage(it.name) && it.manifestRef != null }
+        return s.media(100_000, null, locked, GalleryView.ALL).filter { DdnSession.isImage(it.name) && it.manifestRef != null }
     }
 
     /**

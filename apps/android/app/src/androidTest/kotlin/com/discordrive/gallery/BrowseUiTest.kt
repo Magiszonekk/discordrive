@@ -316,7 +316,8 @@ class BrowseUiTest {
             r["viewerChromeTap"] = waitUntil(2_000) { on { it.chromeShownForTest() } }
             // ⋮ of a photo in the Gallery: the gallery's actions; Info: where, size, dimensions (640 × 480).
             val menu = on { it.menuItems(s, photo).map { m -> m.first } }
-            r["viewerMenu"] = menu == listOf(R.string.ddn_edit, R.string.ddn_info, R.string.viewer_set_wallpaper, R.string.action_move_to_album, R.string.ddn_to_drive, R.string.safe_to_safe, R.string.ddn_show_in_folder, R.string.ddn_delete).map { ctx.getString(it) }
+            // Rules 6 (this instance replays them): favorite and archive come after "move to album".
+            r["viewerMenu"] = menu == listOf(R.string.ddn_edit, R.string.ddn_info, R.string.viewer_set_wallpaper, R.string.action_move_to_album, R.string.ddn_fav_add, R.string.ddn_arc_add, R.string.ddn_to_drive, R.string.safe_to_safe, R.string.ddn_show_in_folder, R.string.ddn_delete).map { ctx.getString(it) }
             val meta = ViewerInfo.read(s, photo)
             val info = on { it.infoLines(s, photo, meta) }
             r["viewerInfo"] = info.contains(ctx.getString(R.string.ddn_info_where, "Galeria / Zdjęcia 1")) && info.any { it.startsWith(ctx.getString(R.string.ddn_info_size, "").trimEnd()) } &&
@@ -432,6 +433,26 @@ class BrowseUiTest {
         // (The list is read again after the action: until then its rows still say "visible".)
         val shown = waitUntil { var done = false; s.onActivity { a -> a.selectAllForTest(); done = a.runSelectionActionForTest(a.getString(R.string.ddn_thumbs_show)) }; done }
         r["selShowThumbsAll"] = shown && waitUntil { media.all { sess.node(it)?.thumbHidden == false } }
+        // Rules 6: favorites and the archive. The selection's menu offers both; a favorite stays in the timeline, an
+        // archived photo leaves it (and stays in the archive view and in the album listing); undone, all is as before.
+        var favLabel = ""
+        var arcLabel = ""
+        s.onActivity { a -> a.selectAllForTest(); favLabel = a.getString(R.string.ddn_fav_add); arcLabel = a.getString(R.string.ddn_arc_add); ok = a.selectionMenuForTest(sess.media(10, null)).containsAll(listOf(favLabel, arcLabel)) }
+        r["selMenuFavArchive"] = ok
+        s.onActivity { a -> ok = a.runSelectionActionForTest(favLabel) }
+        r["selFavoriteAll"] = ok && waitUntil { media.all { sess.node(it)?.favorite == true } } && sess.media(100, null).map { it.id }.containsAll(media)
+        s.onActivity { a -> a.selectAllForTest(); ok = a.runSelectionActionForTest(a.getString(R.string.ddn_arc_add)) }
+        r["selArchiveAll"] = ok && waitUntil { media.all { sess.node(it)?.archived == true } } && sess.media(100, null).none { it.id in media } &&
+            sess.media(100, null, emptySet(), GalleryView.ARCHIVE).map { it.id }.containsAll(media) && sess.media(100, null, emptySet(), GalleryView.ALL).map { it.id }.containsAll(media)
+        // Undo both through the same code path (the archive's menu says "remove" now).
+        sess.setAttr(media.toList(), "archived", false)
+        sess.setAttr(media.toList(), "favorite", false)
+        r["selFavArchiveUndone"] = waitUntil { media.all { sess.node(it)?.let { n -> !n.favorite && !n.archived } == true } } && sess.media(100, null).map { it.id }.containsAll(media)
+        // The undo went through the session, not the screen: the list is read again, and waited for until the
+        // photos are back in the timeline (the long press below needs a row to stand on).
+        s.onActivity { a -> a.refreshForTest() }
+        r["selTimelineBackAfterUndo"] = waitUntil { items(s) >= media.size }
+        s.onActivity { a -> first = a.positionOfItemForTest(0) }
         // Back ends the selection (and the bars come back), it does not leave the screen.
         s.onActivity { a -> a.longPressForTest(first) }
         s.onActivity { a -> a.backForTest() }
