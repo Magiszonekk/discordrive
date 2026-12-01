@@ -37,6 +37,8 @@ stored by the device that uploaded each file, the viewer (low-resolution preview
 play and seek, only the fragments needed are fetched), Download → the phone's Downloads. Metadata only.
 The index lives in the phone's JS engine and a local copy on disk (lists open without the network).
 
+**Places.** Gallery ⋮ → Places: the photos by the town (or country) they were taken in. The GPS position of a photo is read once from the head of its file that the manifest carries (no fragment is downloaded) and kept on the phone; the town comes from a list of 65 000 towns inside the app (`app/src/main/assets/places/cities.bin`, built by `tools/build-places.py` from GeoNames, CC BY 4.0, see `NOTICE.txt` there), so nothing is sent to any server: no geocoder, no map tiles. A district counts as its city (Nowa Huta is Kraków), farther than 25 km from every town a photo has no place. Info shows the town, search finds photos by town and country. Photos in private albums are left out.
+
 **Uploads (from PR 4).**
 - "Share → discordrive" from any app, and the upload button in Files: the files go into a queue (copied into the app's storage) and then into the open folder, or into "Z telefonu" from the Gallery.
 - The automatic copy of photos and videos: off by default. Settings: the folders (Camera by default), Wi-Fi only, while charging only, "Copy now". Copies go to "Telefon – <device name>/<folder>"; each photo is copied once.

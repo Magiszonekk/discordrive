@@ -348,7 +348,7 @@
     <string name="ddn_ai_show_key">Pokaż klucz</string>
     <string name="ddn_ai_started">Opisywanie ruszyło (postęp poniżej).</string>
     <string name="ddn_search">Szukaj</string>
-    <string name="ddn_search_hint">Szukaj: co jest na zdjęciu, tekst, nazwa, data (2024-05)</string>
+    <string name="ddn_search_hint">Szukaj: co jest na zdjęciu, miejsce, tekst, nazwa, data (2024-05)</string>
     <string name="ddn_search_loading">Wczytywanie…</string>
     <string name="ddn_search_ready">%1$d plików, %2$d z opisem AI. Prywatne albumy są pomijane.</string>
     <string name="ddn_search_found">Znaleziono: %1$d</string>
@@ -700,6 +700,17 @@ Tekst: %3$s</string>
         <item quantity="many">%d zdjęć</item>
         <item quantity="other">%d zdjęcia</item>
     </plurals>
+    <!-- Places: the photos by the town they were taken in (Gallery ⋮) -->
+    <string name="ddn_places">Miejsca</string>
+    <string name="ddn_places_cities">Miejscowości</string>
+    <string name="ddn_places_countries">Kraje</string>
+    <string name="ddn_places_loading">Wczytuję zdjęcia…</string>
+    <string name="ddn_places_reading">Odczytuję położenie zdjęć: %1$d z %2$d</string>
+    <string name="ddn_places_note">Zdjęcia z położeniem GPS: %1$d. Nazwy miejscowości są liczone na telefonie, nic nie jest wysyłane.</string>
+    <string name="ddn_places_empty">Żadne zdjęcie nie ma jeszcze położenia GPS, które da się nazwać.</string>
+    <string name="ddn_places_read_failed">Nie udało się odczytać części zdjęć (sieć). Spróbuj ponownie później.</string>
+    <string name="ddn_places_credit">Nazwy miejscowości: GeoNames (geonames.org), licencja CC BY 4.0.</string>
+    <string name="ddn_info_town">Miejscowość: %1$s</string>
     <string name="ddn_select_all">Zaznacz wszystko</string>
     <string name="ddn_move_to">Przenieś do…</string>
     <string name="ddn_moved">Przeniesiono.</string>

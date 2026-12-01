@@ -48,7 +48,7 @@ object FileFormat {
 
     data class Chunk(val index: Int, val size: Long, val sha256: String?, val webhookId: String, val messageId: String, val attachmentId: String, val channelId: String = "")
     /** `takenAt`: when the content was made (a photo's date, a file's mtime), if the uploader stored it. */
-    data class Manifest(val chunkSize: Long, val chunks: List<Chunk>, val takenAt: Long? = null)
+    data class Manifest(val chunkSize: Long, val chunks: List<Chunk>, val takenAt: Long? = null, val head: ByteArray? = null)
 
     fun openManifest(fileKey: ByteArray, sealed: ByteArray): Manifest {
         val m = json.parseToJsonElement(Aes.decrypt(contentKey(fileKey), sealed, null, "manifest").toString(Charsets.UTF_8)).jsonObject
@@ -58,7 +58,8 @@ object FileFormat {
             if (p.strOrNull("provider") != Discord.PROVIDER) throw IllegalStateException("storage backend ${p.strOrNull("provider")} not supported on the phone yet")
             Chunk(o.getValue("index").jsonPrimitive.content.toInt(), o.getValue("ciphertextSizeBytes").jsonPrimitive.long, o.strOrNull("ciphertextHash"), p.str("locationId"), p.str("messageId"), p.str("attachmentId"), p.strOrNull("channelId") ?: "")
         }.sortedBy { it.index }
-        return Manifest(m.getValue("chunkSizeBytes").jsonPrimitive.long, chunks, m.longOrNull("takenAt")?.takeIf { it > 0 })
+        val head = m.strOrNull("head")?.let { runCatching { B64.dec(it) }.getOrNull() }?.takeIf { it.isNotEmpty() }
+        return Manifest(m.getValue("chunkSizeBytes").jsonPrimitive.long, chunks, m.longOrNull("takenAt")?.takeIf { it > 0 }, head)
     }
 
     fun openFragment(contentKey: ByteArray, sealed: ByteArray): ByteArray = Aes.decrypt(contentKey, sealed, null, "fragment")
@@ -164,6 +165,16 @@ class FileReader(private val src: BlobSource, private val parallel: Int = 4) {
         require(loc.format == FileFormat.FRAGMENT_FORMAT) { "unsupported fragment format ${loc.format}" }
         val m = manifests[manifestRef] ?: FileFormat.openManifest(loc.fileKey, src.fetch(loc.webhookId, loc.channelId, loc.messageId, loc.attachmentId)).also { manifests[manifestRef] = it }
         return loc to m
+    }
+
+    /**
+     * The start of the file (up to 64 KiB) the manifest carries, or null when it has none: a photo's EXIF is in
+     * it. Read without keeping the manifest in the cache (a long run over a library would fill it with heads).
+     */
+    fun head(manifestRef: String): ByteArray? {
+        val loc = FileFormat.decodeManifestRef(manifestRef)
+        require(loc.format == FileFormat.FRAGMENT_FORMAT) { "unsupported fragment format ${loc.format}" }
+        return FileFormat.openManifest(loc.fileKey, src.fetch(loc.webhookId, loc.channelId, loc.messageId, loc.attachmentId)).head
     }
 
     /** The thumbnail ('t') or preview ('p') stored with the version, or null when it has none. */

@@ -164,4 +164,22 @@ class SearchTest {
         assertTrue(Search.run(items, "kot plaża", utc).isEmpty())
         assertTrue(Search.run(items, "   ", utc).isEmpty())
     }
+
+    @Test
+    fun findsByThePlaceItWasTakenIn() {
+        val where = items + listOf(
+            Search.Item("5", "IMG_0500.jpg", at("2024-08-01"), null, "Kraków Krakow Polska Poland"),
+            Search.Item("6", "IMG_0501.jpg", at("2024-08-02"), Describe.Record("Rynek w deszczu", listOf("rynek"), model = "m", at = 0), "Kraków Krakow Polska Poland"),
+            Search.Item("7", "IMG_0600.jpg", at("2024-09-01"), null, "Paryż Paris Francja France"),
+        )
+        // Diacritics and case do not matter, the country finds its towns, the place combines with the other words.
+        assertEquals(listOf("6", "5"), Search.run(where, "krakow", utc).map { it.id }.sortedByDescending { it })
+        assertEquals(setOf("5", "6"), Search.run(where, "KRAKÓW", utc).map { it.id }.toSet())
+        assertEquals(setOf("5", "6"), Search.run(where, "polska", utc).map { it.id }.toSet())
+        assertEquals(setOf("7"), Search.run(where, "paris", utc).map { it.id }.toSet())
+        assertEquals(listOf("6"), Search.run(where, "krakow deszcz rynek", utc).map { it.id })
+        assertEquals(listOf("5"), Search.run(where, "krakow 2024-08-01", utc).map { it.id })
+        // A photo with no position is not found by a place.
+        assertTrue(Search.run(where, "krakow", utc).none { it.id in setOf("1", "2", "3", "4", "7") })
+    }
 }

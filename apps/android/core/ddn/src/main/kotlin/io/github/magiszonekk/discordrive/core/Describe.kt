@@ -290,7 +290,8 @@ object Search {
 
     fun fold(s: String): String = java.text.Normalizer.normalize(s.lowercase().replace('ł', 'l'), java.text.Normalizer.Form.NFD).replace(marks, "")
 
-    data class Item(val id: String, val name: String, val createdAt: Long, val record: Describe.Record?)
+    /** [place]: where the photo was taken (the town and the country, as [Places.searchText] words them), or empty. */
+    data class Item(val id: String, val name: String, val createdAt: Long, val record: Describe.Record?, val place: String = "")
 
     private val dateWord = Regex("^(\\d{4})(?:-(\\d{2})(?:-(\\d{2}))?)?$")
 
@@ -302,7 +303,7 @@ object Search {
         for (it in items) {
             val name = fold(it.name)
             val r = it.record
-            val desc = if (r == null) "" else fold(r.description + " " + r.tags.joinToString(" ") + " " + (r.text ?: "") + " " + (r.transcript ?: ""))
+            val desc = (if (r == null) "" else fold(r.description + " " + r.tags.joinToString(" ") + " " + (r.text ?: "") + " " + (r.transcript ?: ""))) + (if (it.place.isEmpty()) "" else " " + fold(it.place))
             val day = if (it.createdAt > 0) java.time.Instant.ofEpochMilli(it.createdAt).atZone(zone).toLocalDate() else null
             var score = 0
             var all = true

@@ -1,0 +1,5 @@
+cities.bin: the towns of 5000+ inhabitants (names, positions, countries, populations, Polish names) from GeoNames,
+https://www.geonames.org, licensed under Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/).
+Changes: districts of cities (feature code PPLX) left out, the rest packed into a binary file by
+apps/android/tools/build-places.py (source files: cities5000.zip and alternateNamesV2.zip of
+https://download.geonames.org/export/dump/).
