@@ -2351,6 +2351,76 @@ try {
     r.galleryTimeline = g;
   }
 
+  // 10c'. Rules 6: favourites and the archive of the Gallery. A favourite stays in the timeline and is listed in
+  // Favorites; an archived photo leaves the timeline (and its count) but stays in the Archive, its album and search;
+  // the menu offers both; the views are routes of their own; Undo puts it back.
+  step("gallery favorites and archive");
+  {
+    const fa: Record<string, unknown> = {};
+    type Rows = { rows: { id: string; name: string }[]; total: number };
+    type C = {
+      list(id: string, a?: string, l?: number, s?: unknown): Promise<Rows>;
+      setAttr(ids: string[], a: string, v: boolean): Promise<{ changed: string[] }>;
+      search(q: string, space: string): Promise<{ id: string; name: string }[]>;
+      folderStats(id: string, v?: string): Promise<{ files: number }>;
+      mkdir(n: string, p: string): Promise<string>;
+      move(ids: string[], to: string): Promise<unknown>;
+      attrs6Available(): Promise<boolean>;
+    };
+    const core = <T,>(f: (c: C) => Promise<T>) => p.evaluate(`(${f.toString()})(window.ddnCore)`) as Promise<T>;
+    fa.available = await core((c) => c.attrs6Available());
+    const ids = (await core(async (c) => {
+      const all = (await c.list("gallery", undefined, 200, { by: "date", desc: true })).rows;
+      const id = (n: string) => all.find((x) => x.name === n)!.id;
+      const album = await c.mkdir("g-album-fa", "gallery");
+      await c.move([id("g-dzien-11.png")], album);
+      return { fav: id("g-dzien-9.png"), arc: id("g-dzien-10.png"), both: id("g-dzien-12.png"), inAlbum: id("g-dzien-11.png"), album };
+    })) as { fav: string; arc: string; both: string; inAlbum: string; album: string };
+    const names = (v?: string) =>
+      p.evaluate(
+        `(async (v) => { const c = window.ddnCore; return (await c.list("gallery", undefined, 200, v ? { by: "name", view: v } : { by: "name" })).rows.filter((x) => x.name.startsWith("g-dzien-")).map((x) => x.name).sort(); })(${JSON.stringify(v ?? null)})`,
+      ) as Promise<string[]>;
+    fa.before = await names();
+    await p.evaluate(
+      `(async (i) => { const c = window.ddnCore; await c.setAttr([i.fav, i.both], "favorite", true); await c.setAttr([i.arc, i.both, i.inAlbum], "archived", true); })(${JSON.stringify(ids)})`,
+    );
+    fa.timeline = await names();
+    fa.favorites = await names("favorites");
+    fa.archive = await names("archive");
+    fa.albumKeeps = await p.evaluate(`(async (a) => (await window.ddnCore.list(a, undefined, 50, { by: "date", desc: true })).rows.map((x) => x.name))(${JSON.stringify(ids.album)})`);
+    fa.searchFinds = await core(async (c) => (await c.search("g-dzien-10", "gallery")).map((x) => x.name));
+    fa.counts = await core(async (c) => ({
+      timeline: (await c.folderStats("gallery")).files,
+      fav: (await c.folderStats("gallery", "favorites")).files,
+      arc: (await c.folderStats("gallery", "archive")).files,
+    }));
+    const dayNames = async () =>
+      (await p.$$eval("[data-ddn=row]", (els) => els.map((e) => e.textContent ?? ""))).map((x) => /g-dzien-\d+/.exec(x)?.[0]).filter(Boolean).sort();
+    for (const v of ["favorites", "archive"]) {
+      await p.evaluate(`(() => { history.pushState(null, "", "/gallery/${v}"); dispatchEvent(new PopStateEvent("popstate")); })()`);
+      // Wait for this view's own heading (the previous page's rows stay until the new list is drawn).
+      await p.waitForFunction((re) => new RegExp(re).test(document.querySelector("[data-ddn-ui=folder-title]")?.textContent ?? ""), v === "favorites" ? "Favorites|Ulubione" : "Archive|Archiwum", { timeout: 30_000 });
+      await p.waitForFunction(() => document.querySelectorAll("[data-ddn=row]").length >= 1, null, { timeout: 30_000 });
+      fa[`ui_${v}`] = await dayNames();
+      fa[`title_${v}`] = await p.textContent("[data-ddn-ui=folder-title]");
+      if (v === "favorites") await shot(p, "35b-gallery-favorites");
+    }
+    await p.evaluate(`(() => { history.pushState(null, "", "/gallery"); dispatchEvent(new PopStateEvent("popstate")); })()`);
+    await p.waitForFunction(() => /^(Gallery|Galeria)$/.test(document.querySelector("[data-ddn-ui=folder-title]")?.textContent ?? ""), null, { timeout: 30_000 });
+    await p.waitForFunction(() => [...document.querySelectorAll("[data-ddn=row]")].some((x) => x.textContent?.includes("g-dzien-9")) && ![...document.querySelectorAll("[data-ddn=row]")].some((x) => x.textContent?.includes("g-dzien-12")), null, { timeout: 30_000 }).catch(() => {});
+    fa.uiTimeline = await dayNames();
+    await p.locator("[data-ddn=row]", { hasText: "g-dzien-9" }).click({ button: "right", position: { x: 10, y: 10 } });
+    await p.waitForSelector("[data-ddn=row-menu]:not([hidden])");
+    fa.menuHas = await p.$$eval("[data-ddn=row-menu] button", (b) => b.map((x) => x.getAttribute("data-ddn")));
+    await p.click("[data-ddn=menu-arc-add]");
+    await p.waitForFunction(() => ![...document.querySelectorAll("[data-ddn=row]")].some((x) => x.textContent?.includes("g-dzien-9")), null, { timeout: 15_000 }).catch(() => {});
+    fa.archivedFromMenu = (await p.locator("[data-ddn=row]", { hasText: "g-dzien-9" }).count()) === 0;
+    await p.click("[data-ddn=toast-undo]").catch(() => {});
+    await p.waitForFunction(() => [...document.querySelectorAll("[data-ddn=row]")].some((x) => x.textContent?.includes("g-dzien-9")), null, { timeout: 15_000 }).catch(() => {});
+    fa.undoBack = (await p.locator("[data-ddn=row]", { hasText: "g-dzien-9" }).count()) > 0;
+    r.galleryFavArchive = fa;
+  }
+
   // 10c''. Album covers: the newest photo of an album has no thumbnail (uploaded by an app that made none):
   // the card shows the next photo that has one, not an empty tile; an album with no thumbnail at all shows
   // the album icon.
@@ -2936,6 +3006,21 @@ try {
       const days = o.heads.filter((x) => x.startsWith("gallery-day:"));
       // March 2025: the busy day (20th, 4 photos) and one range over the 7 sparse days (1–7); no heading per sparse day.
       return days.filter((x) => /20/.test(x)).length >= 1 && days.some((x) => /1\s*[–-]\s*7/.test(x)) && days.length <= 4 && /2019/.test(String(o.exifUnder2019)) && /Galler|Galeri/.test(String(o.trashFrom)) && o.tilesFromOnce === true;
+    })(),
+    galleryFavArchive: (() => {
+      const o = r.galleryFavArchive as Record<string, any> | undefined;
+      if (!o) return false;
+      const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+      return (
+        o.available === true &&
+        eq(o.before, ["g-dzien-10.png", "g-dzien-11.png", "g-dzien-12.png", "g-dzien-9.png"]) &&
+        eq(o.timeline, ["g-dzien-9.png"]) && eq(o.favorites, ["g-dzien-12.png", "g-dzien-9.png"]) && eq(o.archive, ["g-dzien-10.png", "g-dzien-11.png", "g-dzien-12.png"]) &&
+        (o.albumKeeps as string[]).includes("g-dzien-11.png") && (o.searchFinds as string[]).includes("g-dzien-10.png") &&
+        o.counts.fav === 2 && o.counts.arc === 3 && o.counts.timeline >= 1 &&
+        eq(o.ui_favorites, ["g-dzien-12", "g-dzien-9"]) && eq(o.ui_archive, ["g-dzien-10", "g-dzien-11", "g-dzien-12"]) && eq(o.uiTimeline, ["g-dzien-9"]) &&
+        /Favorites|Ulubione/.test(String(o.title_favorites)) && /Archive|Archiwum/.test(String(o.title_archive)) &&
+        (o.menuHas as string[]).includes("menu-fav-remove") && (o.menuHas as string[]).includes("menu-arc-add") && o.archivedFromMenu === true && o.undoBack === true
+      );
     })(),
     albumCovers: (() => {
       const o = r.albumCovers as

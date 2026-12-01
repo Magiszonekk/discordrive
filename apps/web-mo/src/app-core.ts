@@ -22,7 +22,11 @@ import {
   type Operation,
   type Outcome,
   GALLERY_ID,
+  NODE_ATTRS,
+  canWriteAttr,
+  minRulesForAttr,
   spaceOf,
+  type NodeAttr,
   type Space,
   UnsupportedRulesVersionError,
 } from "@ddv4/sync-core";
@@ -61,6 +65,7 @@ import {
   type ArbiterApi,
   type ByteSource,
   type ChildRow,
+  type GalleryView,
   rowAttrs,
   type DriveClient,
   type FolderStats,
@@ -1084,7 +1089,7 @@ export class AppCore {
    * replica (secondary tab), so paging behaves the same in every tab.
    */
   list(parentId = ROOT_ID, after?: string, limit = 200, sort?: ListSort): { rows: ChildRow[]; total: number } {
-    if (parentId === GALLERY_ID) return this.galleryList(GALLERY_ID, after, limit);
+    if (parentId === GALLERY_ID) return this.galleryList(GALLERY_ID, after, limit, false, sort?.view);
     // An album sorted by date: by the date taken, like the timeline (not when the version was written).
     if (sort?.by === "date" && this.c().store.getNode(parentId) && spaceOf(this.c().store, parentId) === "gallery") return this.galleryList(parentId, after, limit, !sort.desc);
     const s = this.store;
@@ -1115,7 +1120,7 @@ export class AppCore {
    * The Gallery's root: its albums (folders, by name), then every photo of the Gallery, in albums too, newest
    * first by the date taken (the timeline). Same keyset cursor shape as list().
    */
-  private galleryList(root: string, after: string | undefined, limit: number, asc = false): { rows: ChildRow[]; total: number } {
+  private galleryList(root: string, after: string | undefined, limit: number, asc = false, view?: GalleryView): { rows: ChildRow[]; total: number } {
     // The Gallery's root: the whole space's timeline; an album: only its own photos (sub-folders by name first).
     const direct = root !== GALLERY_ID;
     // The date taken is in each file's manifest, known here only once looked at (the uploading device knows
@@ -1126,21 +1131,25 @@ export class AppCore {
     const hide = !this.showUnavailable;
     const cur = parseCursor(after);
     const rows: ChildRow[] = [];
-    const albums = this.subfolders(root);
+    // A view (favourites, the archive) lists photos only, no albums. The timeline (the Gallery's root) leaves
+    // archived photos out; an album keeps all of its own (rules 6).
+    const albums = view ? [] : this.subfolders(root);
+    const skipArchived = !direct && !view;
     if (!cur || cur.fo === 0) {
       const from = cur ? albums.findIndex((a) => a.id === cur.id) + 1 : 0;
       for (const a of albums.slice(from, from + limit)) rows.push({ id: a.id, name: a.name, kind: "folder", size: null, modifiedAt: null, trashed: false, cursor: JSON.stringify([0, null, nameKey(a.name), a.id]) });
     }
     let photos = 0;
     if (s instanceof SqlIndexStore) {
-      photos = direct ? s.folderStats(root, hide).files : s.subtreeTotals(GALLERY_ID).files;
-      if (rows.length < limit) rows.push(...s.listTimeline(root, { after: cur?.fo === 1 ? after : undefined, limit: limit - rows.length, hideUnavailable: hide, direct, asc }));
+      photos = direct ? s.folderStats(root, hide).files : s.subtreeTotals(GALLERY_ID, { view, skipArchived }).files;
+      if (rows.length < limit) rows.push(...s.listTimeline(root, { after: cur?.fo === 1 ? after : undefined, limit: limit - rows.length, hideUnavailable: hide, direct, asc, view, skipArchived }));
     } else if (tree.getNode(GALLERY_ID)) {
       const all: ChildRow[] = [];
       const pool = direct ? [...tree.childIds(root)].map((id) => tree.getNode(id)!).filter(Boolean) : [...tree.allNodes()];
       for (const n of pool) {
         if (n.kind !== "file" || !n.content || inTrash(tree, n.id) || spaceOf(tree, n.id) !== "gallery") continue;
         if (hide && this.unavailableInfo(n.id)) continue;
+        if (view ? !n.attrs?.[view === "favorites" ? "favorite" : "archived"] : skipArchived && n.attrs?.archived) continue;
         const at = this.descMem.get(n.content.manifestRef)?.taken || n.content.createdAt;
         all.push({ id: n.id, name: n.name, kind: "file", size: n.content.sizeBytes, modifiedAt: at, trashed: false, cursor: JSON.stringify([1, at, "", n.id]), ...rowAttrs(n.attrs) });
       }
@@ -1178,11 +1187,13 @@ export class AppCore {
   }
 
   /** Counters for the folder heading ("3 folders · 8 files · 72 GB"); the Gallery's root counts every photo of the space. */
-  folderStats(parentId = ROOT_ID): FolderStats {
+  folderStats(parentId = ROOT_ID, view?: GalleryView): FolderStats {
     const s = this.store;
     if (parentId === GALLERY_ID) {
-      const g = s instanceof SqlIndexStore ? s.subtreeTotals(GALLERY_ID) : this.galleryTotals();
-      return { folders: this.subfolders(GALLERY_ID).length, files: g.files, bytes: g.bytes };
+      // The Gallery's own count is its timeline (archived photos out); a view counts its photos.
+      const o = { view, skipArchived: !view };
+      const g = s instanceof SqlIndexStore ? s.subtreeTotals(GALLERY_ID, o) : this.galleryTotals(o);
+      return { folders: view ? 0 : this.subfolders(GALLERY_ID).length, files: g.files, bytes: g.bytes };
     }
     if (s instanceof SqlIndexStore) return s.folderStats(parentId, !this.showUnavailable);
     const st: FolderStats = { folders: 0, files: 0, bytes: 0 };
@@ -1216,12 +1227,16 @@ export class AppCore {
   }
 
   /** Files in the Gallery (not in the trash), counted over the tree (a tab without the SQL index). */
-  private galleryTotals(): { files: number; bytes: number } {
+  private galleryTotals(o: { view?: GalleryView; skipArchived?: boolean } = {}): { files: number; bytes: number } {
     const tree = this.c().store;
     let files = 0;
     let bytes = 0;
     if (!tree.getNode(GALLERY_ID)) return { files, bytes };
-    for (const n of tree.allNodes()) if (n.kind === "file" && n.content && !inTrash(tree, n.id) && spaceOf(tree, n.id) === "gallery") ((files++), (bytes += n.content.sizeBytes));
+    for (const n of tree.allNodes()) {
+      if (n.kind !== "file" || !n.content || inTrash(tree, n.id) || spaceOf(tree, n.id) !== "gallery") continue;
+      if (o.view ? !n.attrs?.[o.view === "favorites" ? "favorite" : "archived"] : o.skipArchived && n.attrs?.archived) continue;
+      ((files++), (bytes += n.content.sizeBytes));
+    }
     return { files, bytes };
   }
 
@@ -2383,11 +2398,23 @@ export class AppCore {
    * type icon instead of the picture. Folders are left out. One operation (a group for several).
    */
   async setThumbHidden(nodeIds: string[], hidden: boolean): Promise<OpOutcome & { changed: string[] }> {
+    return this.setAttr(nodeIds, "thumbHidden", hidden);
+  }
+
+  /**
+   * Set or clear a display attribute of files on every device of the account (`set_attr`): `thumbHidden` (rules 5),
+   * `favorite` and `archived` (rules 6, Gallery photos). Folders are left out, and so are files that already are
+   * the way asked. One operation (a group for several). Refused (an error, nothing written) when the instance does
+   * not replay the rules the attribute needs: an older instance would refuse the op and every older client stop at it.
+   */
+  async setAttr(nodeIds: string[], attr: NodeAttr, value: boolean): Promise<OpOutcome & { changed: string[] }> {
+    if (!NODE_ATTRS.includes(attr) || typeof value !== "boolean") throw new Error("bad arguments");
+    if (!(await this.attrAvailable(attr))) throw new Error("the instance does not support this yet");
     const tree = this.c().store;
-    const ids = nodeIds.filter((id) => tree.getNode(id)?.kind === "file" && (tree.getNode(id)!.attrs?.thumbHidden === true) !== hidden);
+    const ids = nodeIds.filter((id) => tree.getNode(id)?.kind === "file" && (tree.getNode(id)!.attrs?.[attr] === true) !== value);
     if (!ids.length) return { outcome: "noop", notices: [], changed: [] };
-    const ops = ids.map((nodeId) => ({ type: "set_attr" as const, nodeId, attr: "thumbHidden" as const, value: hidden }));
-    const r = await this.commit(ops.length === 1 ? ops[0]! : { type: "group", ops }, hidden ? "hide thumbnail" : "show thumbnail");
+    const ops = ids.map((nodeId) => ({ type: "set_attr" as const, nodeId, attr, value }));
+    const r = await this.commit(ops.length === 1 ? ops[0]! : { type: "group", ops }, `${value ? "set" : "clear"} ${attr}`);
     // The disk in the system follows at once (its file manager thumbnails), not only after the next sync.
     this.onEvent({ type: "changed" });
     // Only these changed (Undo puts back just them; the others were that way already).
@@ -2398,7 +2425,7 @@ export class AppCore {
   private attrsKnown: Promise<boolean> | null = null;
   attrsAvailable(): Promise<boolean> {
     this.attrsKnown ??= getHealth(this.http?.baseUrl ?? this.platform.homeOrigin() ?? "")
-      .then((h) => Number(h.rulesVersion) >= 5)
+      .then((h) => canWriteAttr(h.rulesVersion, "thumbHidden"))
       .catch(() => {
         this.attrsKnown = null;
         return false;
@@ -2414,12 +2441,16 @@ export class AppCore {
   private attrs6Known: Promise<boolean> | null = null;
   attrs6Available(): Promise<boolean> {
     this.attrs6Known ??= getHealth(this.http?.baseUrl ?? this.platform.homeOrigin() ?? "")
-      .then((h) => Number(h.rulesVersion) >= 6)
+      .then((h) => canWriteAttr(h.rulesVersion, "favorite"))
       .catch(() => {
         this.attrs6Known = null;
         return false;
       });
     return this.attrs6Known;
+  }
+
+  private attrAvailable(attr: NodeAttr): Promise<boolean> {
+    return minRulesForAttr(attr) >= 6 ? this.attrs6Available() : this.attrsAvailable();
   }
 
   async trash(nodeIds: string | string[]): Promise<OpOutcome> {

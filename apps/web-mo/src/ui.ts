@@ -11,7 +11,7 @@
 import { uploadResumeKey } from "./resume-idb.js";
 import { renderSVG } from "uqr";
 import type { AuthStage, CoreEvent, OpOutcome, TrashRow, UiNotice } from "./app-core.js";
-import type { SpeedTestProgress, SpeedTestResult } from "@ddv4/metadata-client";
+import type { GalleryView, SpeedTestProgress, SpeedTestResult } from "@ddv4/metadata-client";
 import { applyStatic, fmtDate, fmtDateTime, fmtNum, fmtSize, getLang, isLang, locale, setLang, storeLang, storedLang, t, tn, type Lang } from "./i18n.js";
 import { galleryDayGroups } from "./gallery-days.js";
 import { connect } from "./rpc.js";
@@ -319,7 +319,7 @@ async function act(btn: HTMLElement | null, fn: () => Promise<unknown>) {
 
 // ── routing ─────────────────────────────────────────────────────────
 type Route =
-  | { name: "files"; folder: string }
+  | { name: "files"; folder: string; view?: GalleryView }
   | { name: "safe"; folder: string }
   | { name: "trash" }
   | { name: "devices" }
@@ -346,6 +346,9 @@ function parseRoute(path = location.pathname): Route {
   const f = /^\/folder\/([A-Za-z0-9_-]{1,64})$/.exec(p);
   if (f) return { name: "files", folder: f[1]! };
   if (p === "/gallery") return { name: "files", folder: "gallery" };
+  // Rules 6: the Gallery's favourites and its archive.
+  if (p === "/gallery/favorites") return { name: "files", folder: "gallery", view: "favorites" };
+  if (p === "/gallery/archive") return { name: "files", folder: "gallery", view: "archive" };
   if (p === "/trash") return { name: "trash" };
   if (p === "/safe") return { name: "safe", folder: "root" };
   const sf = /^\/safe\/([A-Za-z0-9_-]{1,64})$/.exec(p);
@@ -362,7 +365,7 @@ function parseRoute(path = location.pathname): Route {
   return { name: "files", folder: "root" };
 }
 const hrefOf = (r: Route) =>
-  r.name === "files" ? (r.folder === "root" ? "/" : `/folder/${r.folder}`) : r.name === "safe" ? (r.folder === "root" ? "/safe" : `/safe/${r.folder}`) : r.name === "create" ? "/" : r.name === "settings" && r.tab ? `/settings/${r.tab}` : `/${r.name}`;
+  r.name === "files" ? (r.view ? `/gallery/${r.view}` : r.folder === "root" ? "/" : `/folder/${r.folder}`) : r.name === "safe" ? (r.folder === "root" ? "/safe" : `/safe/${r.folder}`) : r.name === "create" ? "/" : r.name === "settings" && r.tab ? `/settings/${r.tab}` : `/${r.name}`;
 let route: Route = parseRoute();
 let routeSeq = 0;
 /** Go to a page (pushState). `replace` for redirects, so Back does not bounce. */
@@ -388,7 +391,7 @@ async function onRoute() {
   const prev = route;
   route = parseRoute();
   const seq = ++routeSeq;
-  if (prev.name !== route.name || (prev.name === "files" && route.name === "files" && prev.folder !== route.folder)) {
+  if (prev.name !== route.name || (prev.name === "files" && route.name === "files" && (prev.folder !== route.folder || prev.view !== route.view))) {
     cursorStack = [undefined];
     selected.clear();
     if (route.name === "devices") devicesLoaded = false;
@@ -494,6 +497,10 @@ let resetJoin: (() => void) | null = null;
 const SKIP_KEY = "ddn.skip-welcome";
 
 const currentFolder = () => (route.name === "files" ? route.folder : "root");
+/** The Gallery view open (favourites / archive), else null: the timeline. */
+const galleryView = (): GalleryView | null => (route.name === "files" && route.view ? route.view : null);
+/** The sort handed to the core: the list order, plus the Gallery view when one is open. */
+const listSort = () => (galleryView() ? { ...sort, view: galleryView()! } : sort);
 // View (List / Tiles) and sort of the file list, remembered per device.
 type View = "list" | "tiles";
 type SortBy = "name" | "size" | "date";
@@ -549,7 +556,7 @@ function setSort(by: SortBy, desc: boolean) {
   void render();
 }
 /** Selected rows of the current folder (cleared on navigation): id -> what the bulk actions need. */
-const selected = new Map<string, { name: string; kind: "file" | "folder"; media?: boolean; thumbHidden?: boolean }>();
+const selected = new Map<string, { name: string; kind: "file" | "folder"; media?: boolean; thumbHidden?: boolean; favorite?: boolean; archived?: boolean }>();
 /** The open folder lives under „Recovered” (rule 4): set by render from the path. */
 let underRecovered = false;
 const inRecovered = () => underRecovered;
@@ -559,6 +566,8 @@ let underGallery = false;
 let galleryOn = false;
 /** The instance replays rules 5: a file's thumbnail can be hidden for the whole account. */
 let attrsOn = false;
+/** The instance replays rules 6: Gallery photos can be favourites or archived (written only then). */
+let attrs6On = false;
 const DRAG_TYPE = "application/x-ddn-nodes";
 /** Address of a folder: the Drive's root "/", the Gallery's root "/gallery", any other "/folder/<id>". */
 const folderHref = (id: string) => (id === "root" ? "/" : id === "gallery" ? "/gallery" : `/folder/${id}`);
@@ -586,17 +595,21 @@ function renderCrumbs(fullPath: { id: string; name: string }[]) {
   const rootId = rec ? top! : "root";
   const rootLabel = top === "recovered" ? t("nav.recovered") : top === "gallery" ? t("nav.gallery") : t("files.root");
   const path = rec ? fullPath.slice(1) : fullPath;
+  // A Gallery view (favourites, archive) is one level under the Gallery's root.
+  const view = top === "gallery" && !path.length ? galleryView() : null;
+  const viewLabel = view ? t(`nav.${view}`) : "";
   // Mobile: back arrow to the parent (FolderBreadcrumb); desktop: the full path.
   const back = h("span", { class: "back" });
   if (path.length) {
     const parent = path.at(-2);
     const a = h("a", { href: folderHref(parent ? parent.id : rootId), "data-link": "" }, icon("left"), parent ? parent.name : rootLabel);
     back.append(a);
-  } else back.append(h("span", { "aria-current": "page" }, rootLabel));
+  } else if (view) back.append(h("a", { href: folderHref(rootId), "data-link": "" }, icon("left"), rootLabel));
+  else back.append(h("span", { "aria-current": "page" }, rootLabel));
   kids.push(back);
   // Up: the parent folder (also a drop target: move the dragged rows there). Not shown at the top.
-  const parentId = path.length ? (path.at(-2)?.id ?? rootId) : null;
-  const parentLabel = path.length ? (path.at(-2)?.name ?? rootLabel) : "";
+  const parentId = path.length ? (path.at(-2)?.id ?? rootId) : view ? rootId : null;
+  const parentLabel = path.length ? (path.at(-2)?.name ?? rootLabel) : view ? rootLabel : "";
   upHref = parentId ? folderHref(parentId) : null;
   const up = h("button", { class: "iconbtn up", type: "button", "data-ddn": "up", "aria-label": t("files.up"), title: t("files.up") }, icon("up"));
   up.onclick = () => goUp();
@@ -606,7 +619,8 @@ function renderCrumbs(fullPath: { id: string; name: string }[]) {
   } else up.hidden = true;
   kids.push(up);
   const desk = h("span", { class: "desk crumbs" });
-  desk.append(path.length ? crumbLink(rootId, rootLabel) : h("span", { "aria-current": "page" }, rootLabel));
+  desk.append(path.length || view ? crumbLink(rootId, rootLabel) : h("span", { "aria-current": "page" }, rootLabel));
+  if (view) desk.append(icon("right"), h("span", { "aria-current": "page", title: viewLabel }, viewLabel));
   path.forEach((p, i) => {
     desk.append(icon("right"));
     desk.append(i === path.length - 1 ? h("span", { "aria-current": "page", title: p.name }, p.name) : crumbLink(p.id, p.name));
@@ -659,13 +673,13 @@ function refocus(k: { row: string; ddn: string } | null) {
   row?.querySelector<HTMLElement>(`[data-ddn="${CSS.escape(k.ddn)}"]`)?.focus({ preventScroll: true });
 }
 /** Row element -> its data (the context menu of a row). */
-const rowData = new WeakMap<HTMLElement, { id: string; name: string; kind: "file" | "folder"; size: number | null; unavailable?: string[]; thumbHidden?: true }>();
+const rowData = new WeakMap<HTMLElement, { id: string; name: string; kind: "file" | "folder"; size: number | null; unavailable?: string[]; thumbHidden?: true; favorite?: true; archived?: true }>();
 const trashData = new WeakMap<HTMLElement, TrashRow>();
 /** Removed channels by webhook ID (label + channel), for the "unavailable" explanation in the file list. */
 const removedLabels = new Map<string, string>();
 const channelName = (id: string) => removedLabels.get(id) ?? `#…${id.slice(-6)}`;
 
-function fileRow(r: { id: string; name: string; kind: "file" | "folder"; size: number | null; modifiedAt?: number | null; unavailable?: string[]; thumbHidden?: true }, i: number, enter = false) {
+function fileRow(r: { id: string; name: string; kind: "file" | "folder"; size: number | null; modifiedAt?: number | null; unavailable?: string[]; thumbHidden?: true; favorite?: true; archived?: true }, i: number, enter = false) {
   const tr = enter ? h("tr", { class: "reveal", style: `--i:${Math.min(i, 12)}` }) : h("tr");
   tr.dataset.ddn = "row";
   tr.dataset.id = r.id;
@@ -678,7 +692,7 @@ function fileRow(r: { id: string; name: string; kind: "file" | "folder"; size: n
   const box = h("input", { type: "checkbox", "data-ddn": "select", "aria-label": t("bulk.one", { name: r.name }) }) as HTMLInputElement;
   box.checked = selected.has(r.id);
   box.onchange = () => {
-    if (box.checked) selected.set(r.id, { name: r.name, kind: r.kind, media: isMedia(r), thumbHidden: !!r.thumbHidden });
+    if (box.checked) selected.set(r.id, { name: r.name, kind: r.kind, media: isMedia(r), thumbHidden: !!r.thumbHidden, favorite: !!r.favorite, archived: !!r.archived });
     else selected.delete(r.id);
     tr.classList.toggle("sel", box.checked);
     paintBulk();
@@ -729,6 +743,8 @@ function fileRow(r: { id: string; name: string; kind: "file" | "folder"; size: n
     const badge = h("span", { class: `badge ${tone}` }, label);
     // Thumbnail hidden for this file (any device of the account): the type badge stays.
     if (r.thumbHidden) tr.dataset.thumbHidden = "1";
+    if (r.favorite) tr.dataset.favorite = "1";
+    if (r.archived) tr.dataset.archived = "1";
     if (tone === "media" && !r.unavailable?.length && !r.thumbHidden) showThumb(badge, r.id, r.modifiedAt ?? 0);
     const open = h("span", { title: r.name, role: "button", tabindex: "0", "data-ddn": "preview-open", "aria-label": t("pv.open.aria", { name: r.name }) }, r.name);
     open.onkeydown = (e) => {
@@ -1000,7 +1016,7 @@ const preview = createPreview({
   error: (e) => toast(errText(e), "err"),
 });
 function previewFile(r: PreviewRow) {
-  preview.open(r, searchQ ? { rows: searchRows } : { folder: currentFolder(), sort });
+  preview.open(r, searchQ ? { rows: searchRows } : { folder: currentFolder(), sort: listSort() });
 }
 function closePlayer() {
   playerWatch++;
@@ -1218,7 +1234,7 @@ async function renderNow() {
   $("nav-admin").hidden = !isAdmin;
   if (route.name === "admin" && !isAdmin) return navigate("/", true);
   const page = route.name;
-  const navKey = page === "files" && route.name === "files" && (route.folder === "recovered" || route.folder === "gallery" || underGallery) ? (route.folder === "recovered" ? "recovered" : "gallery") : page;
+  const navKey = page === "files" && route.name === "files" && (route.folder === "recovered" || route.folder === "gallery" || underGallery) ? (route.folder === "recovered" ? "recovered" : route.view ? `gallery-${route.view}` : "gallery") : page;
   all<HTMLElement>("[data-page]").forEach((el) => (el.hidden = el.dataset.page !== page));
   all<HTMLAnchorElement>("a[data-nav]").forEach((a) => (a.dataset.nav === navKey ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   document.title = `${t(`page.${page}`)} · ${t("app.title")}`;
@@ -1226,7 +1242,10 @@ async function renderNow() {
   ui("nav-recovered").hidden = (await core.recoveredCount()) === 0;
   galleryOn = await core.galleryAvailable();
   attrsOn = await core.attrsAvailable();
+  attrs6On = galleryOn && (await core.attrs6Available());
   $("nav-gallery").hidden = !galleryOn;
+  $("nav-gallery-favorites").hidden = !attrs6On;
+  $("nav-gallery-archive").hidden = !attrs6On;
   if (page === "trash") return renderTrash();
   if (page === "safe") return renderSafe();
   trashShown = false;
@@ -1309,16 +1328,20 @@ async function renderNow() {
   else delete filesPage.dataset.galleryAt;
   renderCrumbs(path);
   const last = path.at(-1);
-  ui("folder-title").textContent = last ? (last.id === "recovered" ? t("nav.recovered") : last.id === "gallery" ? t("nav.gallery") : last.name) : t("files.root");
-  if (underGallery && path.length === 1) document.title = `${t("nav.gallery")} · ${t("app.title")}`;
+  ui("folder-title").textContent = galleryView() ? t(`nav.${galleryView()}`) : last ? (last.id === "recovered" ? t("nav.recovered") : last.id === "gallery" ? t("nav.gallery") : last.name) : t("files.root");
+  if (underGallery && path.length === 1) document.title = `${galleryView() ? t(`nav.${galleryView()}`) : t("nav.gallery")} · ${t("app.title")}`;
+  // A view is not available on an instance that does not replay rules 6 yet.
+  if (galleryView() && !attrs6On) return navigate("/gallery", true);
   if (searchQ) return renderSearch();
-  const [stats, pg] = await Promise.all([core.folderStats(folder), core.list(folder, cursorStack.at(-1), PAGE, sort)]);
+  const [stats, pg] = await Promise.all([core.folderStats(folder, galleryView() ?? undefined), core.list(folder, cursorStack.at(-1), PAGE, listSort())]);
   ui("folder-meta").textContent = (underGallery ? [stats.folders ? tn("gal.meta.albums", stats.folders) : "", tn("gal.photos", stats.files), stats.bytes > 0 ? fmt(stats.bytes) : ""] : [tn("files.meta.folders", stats.folders), tn("files.meta.files", stats.files), stats.bytes > 0 ? fmt(stats.bytes) : ""]).filter(Boolean).join(" · ");
   if (underGallery) {
     const atRoot = path.length === 1;
-    ui("gallery-empty-b").textContent = t(atRoot ? "gal.empty.b" : "gal.album.empty.b");
-    ui("gallery-empty-s").textContent = t(atRoot ? "gal.empty.s" : "gal.album.empty.s");
-    ui("gallery-empty-hint").hidden = !atRoot;
+    const v = galleryView();
+    ui("gallery-empty-b").textContent = t(v ? `gal.${v}.empty.b` : atRoot ? "gal.empty.b" : "gal.album.empty.b");
+    ui("gallery-empty-s").textContent = t(v ? `gal.${v}.empty.s` : atRoot ? "gal.empty.s" : "gal.album.empty.s");
+    ui("gallery-empty-hint").hidden = !atRoot || !!v;
+    $("gallery-add").hidden = !!v;
   }
   ui("need-channel").hidden = channelsOk;
   ui("upload-btn").setAttribute("aria-disabled", String(!channelsOk));
@@ -1326,7 +1349,7 @@ async function renderNow() {
   const pageIndex = cursorStack.length - 1;
   // Both kinds of tab (main on OPFS, secondary in memory) page with a (name, id) cursor.
   const rows = pg.rows;
-  const listKey = `${folder}|${pageIndex}|${cursorStack.at(-1) ?? ""}|${sort.by}${sort.desc ? "-" : "+"}`;
+  const listKey = `${folder}|${galleryView() ?? ""}|${pageIndex}|${cursorStack.at(-1) ?? ""}|${sort.by}${sort.desc ? "-" : "+"}`;
   const enter = listKey !== shownList;
   shownList = listKey;
   // Selection survives re-renders (sync, uploads) but only for rows that still exist here.
@@ -2257,7 +2280,7 @@ async function moveItems(ids: string[], target: string, targetName: string, firs
 // ── menus: the row menu (⋯) and the context menu (right click, Menu key / Shift+F10, long press) ──
 // One floating menu ([data-ddn=row-menu]) for all of them. Under a button
 // (⋯) or at the pointer; arrows / Home / End move, Esc closes, focus goes back to where it came from.
-type MenuRow = { id: string; name: string; kind: "file" | "folder"; size: number | null; unavailable?: string[]; thumbHidden?: true };
+type MenuRow = { id: string; name: string; kind: "file" | "folder"; size: number | null; unavailable?: string[]; thumbHidden?: true; favorite?: true; archived?: true };
 type MenuEntry = { ic: string; label: string; key: string; run: () => void; danger?: boolean; checked?: boolean } | "sep" | { group: string };
 let menuFor: HTMLElement | null = null;
 let menuAt: { x: number; y: number } | null = null;
@@ -2369,6 +2392,7 @@ function rowEntries(r: MenuRow): MenuEntry[] {
       { ic: "move", label: t("act.move"), key: "move", run: bulkMove },
       ...otherSpaceEntry([...selected.keys()], selected.get([...selected.keys()][0]!)?.name ?? ""),
       ...bulkThumbEntry(),
+      ...bulkGalleryAttrEntries(),
       ...freeEntry([...selected.keys()], tn("bulk.count", n)),
       { ic: "lock", label: t("safe.in"), key: "to-safe", run: () => void act(null, () => safeMoveIn([...selected.keys()], tn("bulk.count", n))) },
       { ic: "x", label: t("bulk.clear"), key: "clear", run: clearSelection },
@@ -2385,6 +2409,7 @@ function rowEntries(r: MenuRow): MenuEntry[] {
     { ic: "move", label: t("act.move"), key: "move", run: () => void openMove([r.id], r.name) },
     ...otherSpaceEntry([r.id], r.name),
     ...thumbEntry(r),
+    ...galleryAttrEntries(r),
     ...freeEntry([r.id], r.name),
     ...(inRecovered() ? [] : ["sep" as const, { ic: "lock", label: t("safe.in"), key: "to-safe", run: () => void act(null, () => safeMoveIn([r.id], r.name)) }]),
     { ic: "trash", label: t("act.trash"), key: "trash", run: () => void act(null, () => trashItems([r])), danger: true },
@@ -2403,6 +2428,58 @@ function bulkThumbEntry(): MenuEntry[] {
   if (!attrsOn || !media.length) return [];
   const hide = media.some(([, x]) => !x.thumbHidden);
   return [{ ic: hide ? "file" : "images", label: t(hide ? "thumb.hideN" : "thumb.showN"), key: hide ? "thumb-hide" : "thumb-show", run: () => void act(null, () => setThumbs(media.map(([id, x]) => ({ id, name: x.name })), hide)) }];
+}
+// ── favourites and the archive of the Gallery (rules 6: attributes of the file, every device) ──
+type AttrKey = "favorite" | "archived";
+const FLAG: Record<AttrKey, GalleryView> = { favorite: "favorites", archived: "archive" };
+/** Gallery photos and videos only, once the instance replays rules 6; in the Drive these attributes are not offered. */
+const galleryAttrsOn = (r: { kind: string; name: string }) => attrs6On && underGallery && !searchQ && isMedia(r);
+function galleryAttrEntries(r: MenuRow): MenuEntry[] {
+  if (!galleryAttrsOn(r)) return [];
+  const fav = !r.favorite;
+  const arc = !r.archived;
+  return [
+    { ic: "star", label: t(fav ? "fav.add" : "fav.remove"), key: fav ? "fav-add" : "fav-remove", run: () => void act(null, () => setGalleryAttr([{ id: r.id, name: r.name }], "favorite", fav)) },
+    { ic: "archive", label: t(arc ? "arc.add" : "arc.remove"), key: arc ? "arc-add" : "arc-remove", run: () => void act(null, () => setGalleryAttr([{ id: r.id, name: r.name }], "archived", arc)) },
+  ];
+}
+function bulkGalleryAttrEntries(): MenuEntry[] {
+  const media = [...selected.entries()].filter(([, x]) => x.media);
+  if (!attrs6On || !underGallery || searchQ || !media.length) return [];
+  const fav = media.some(([, x]) => !x.favorite);
+  const arc = media.some(([, x]) => !x.archived);
+  const items = media.map(([id, x]) => ({ id, name: x.name }));
+  return [
+    { ic: "star", label: t(fav ? "fav.addN" : "fav.removeN"), key: fav ? "fav-add" : "fav-remove", run: () => void act(null, () => setGalleryAttr(items, "favorite", fav)) },
+    { ic: "archive", label: t(arc ? "arc.addN" : "arc.removeN"), key: arc ? "arc-add" : "arc-remove", run: () => void act(null, () => setGalleryAttr(items, "archived", arc)) },
+  ];
+}
+async function setGalleryAttr(items: { id: string; name: string }[], attr: AttrKey, on: boolean) {
+  const r = await core.setAttr(items.map((x) => x.id), attr, on);
+  const mark = (ids: string[], v: boolean) => {
+    for (const id of ids) {
+      const s = selected.get(id);
+      if (s) s[attr] = v;
+    }
+  };
+  mark(r.changed, on);
+  // An archived photo leaves the timeline, an un-marked one leaves its view: the selection goes with them.
+  if ((attr === "archived" && on && !galleryView()) || (galleryView() && FLAG[attr] === galleryView() && !on)) for (const id of r.changed) selected.delete(id);
+  albumCovers.clear();
+  shownList = "";
+  await render();
+  const one = items.length === 1;
+  const n = r.changed.length || items.length;
+  const key = `${attr === "favorite" ? "fav" : "arc"}.${on ? "done" : "undone"}`;
+  const msg = one ? t(key, { name: items[0]!.name }) : tn(`${key}N`, n);
+  // Undo: only the files this changed.
+  report(r, msg, async () => {
+    await core.setAttr(r.changed, attr, !on);
+    mark(r.changed, !on);
+    albumCovers.clear();
+    shownList = "";
+    await render();
+  });
 }
 async function setThumbs(items: { id: string; name: string }[], hide: boolean) {
   const r = await core.setThumbHidden(items.map((x) => x.id), hide);

@@ -30,7 +30,7 @@ import {
   RULES_VERSION,
   SYSTEM_IDS,
   NODE_ATTRS,
-  RULES6_ATTRS,
+  minRulesForAttr,
   type ChangeMark,
   type ContentRef,
   type CreateOp,
@@ -236,7 +236,7 @@ export function rulesVersionFor(s: IndexStore, op: Operation, base: number): num
   // attributes added in 6 (`favorite`, `archived`) need rules 6. The later of the two wins.
   let attrNeed = 0;
   for (const o of ops) {
-    if (o.type === "set_attr") attrNeed = Math.max(attrNeed, (RULES6_ATTRS as readonly unknown[]).includes(o.attr) ? 6 : 5);
+    if (o.type === "set_attr") attrNeed = Math.max(attrNeed, (NODE_ATTRS as readonly unknown[]).includes(o.attr) ? minRulesForAttr(o.attr) : 5);
   }
   if (attrNeed > base) return attrNeed;
   if (base >= 4) return base;
