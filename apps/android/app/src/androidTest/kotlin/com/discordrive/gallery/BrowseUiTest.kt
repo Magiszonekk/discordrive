@@ -1171,17 +1171,23 @@ class BrowseUiTest {
         f.outputStream().use { Bitmap.createBitmap(200, 150, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLUE) }.compress(Bitmap.CompressFormat.JPEG, 90, it) }
         android.media.ExifInterface(f.path).apply { setAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL, "%04d:%02d:%02d 12:00:00".format(day.year, day.monthValue, day.dayOfMonth)); saveAttributes() }
         f.setLastModified(System.currentTimeMillis())
-        DdnUploads.queue(ctx, listOf(Uri.fromFile(f)), null)
+        // A second photo of the same day, an hour later: the card holds two, and the later one is not the card's key.
+        val f2 = File(ctx.cacheDir, "wspomnienie2.jpg")
+        f2.outputStream().use { Bitmap.createBitmap(200, 150, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.GREEN) }.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        android.media.ExifInterface(f2.path).apply { setAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL, "%04d:%02d:%02d 13:00:00".format(day.year, day.monthValue, day.dayOfMonth)); saveAttributes() }
+        f2.setLastModified(System.currentTimeMillis())
+        DdnUploads.queue(ctx, listOf(Uri.fromFile(f), Uri.fromFile(f2)), null)
         Thread.sleep(1500)
         val wm = androidx.work.WorkManager.getInstance(ctx)
         waitUntil(120_000) { wm.getWorkInfosForUniqueWork(DdnBackup.WORK_NOW).get().all { it.state.isFinished } }
         s.refresh()
         val node = s.media(500, null).firstOrNull { it.name == "wspomnienie.jpg" }
-        r["memoryPhotoUploaded"] = node != null
+        val node2 = s.media(500, null).firstOrNull { it.name == "wspomnienie2.jpg" }
+        r["memoryPhotoUploaded"] = node != null && node2 != null
         ActivityScenario.launch<DdnActivity>(Intent(ctx, DdnActivity::class.java)).use { sc ->
             sc.onActivity { a -> a.showGalleryForTest() }
             var cards = emptyList<Pair<String, Int>>()
-            r["memoryCardShown"] = waitUntil(30_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.any { it.first == "2 lata temu" && it.second == 1 } }
+            r["memoryCardShown"] = waitUntil(30_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.any { it.first == "2 lata temu" && it.second == 2 } }
             Log.i("ddn-ui", "memories: $cards")
             shot("3g-gallery-memories")
             // The card row is the list's first row; the first photo is not in it, the days are below.
@@ -1201,13 +1207,19 @@ class BrowseUiTest {
                 ua.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
                 r["memoryCardAfterRotation"] = waitUntil(15_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.any { it.first == "2 lata temu" } }
             } finally { ua.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE) }
+            // One of the two archived (the card's first photo stays, so the card keeps its key): the card shows one
+            // photo at once, with no change of tab.
+            r["memoryArchiveOne"] = s.setAttr(listOf(node2!!.id), "archived", true) == "applied"
+            sc.onActivity { a -> a.refreshForTest() }
+            r["memoryCountDropsWhenOneArchived"] = waitUntil(20_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.any { it.first == "2 lata temu" && it.second == 1 } }
+            s.setAttr(listOf(node2.id), "archived", false)
             // Archived: not a memory (the Gallery's timeline leaves it out).
             r["memoryArchive"] = s.setAttr(listOf(node!!.id), "archived", true) == "applied"
             sc.onActivity { a -> a.refreshForTest() }
             r["memoryGoneWhenArchived"] = waitUntil(20_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.none { it.first == "2 lata temu" } }
             s.setAttr(listOf(node.id), "archived", false)
         }
-        f.delete()
+        f.delete(); f2.delete()
     }
 
     private fun newerRules(sc: InteropScenario, r: LinkedHashMap<String, Boolean>) {

@@ -716,7 +716,8 @@ open class DdnActivity : AppCompatActivity() {
 
     private fun applyMemories(s: DdnSession, cards: List<DdnMemories.Card>, forView: GalleryView) {
         if (!gallery || galleryView != forView || forView != GalleryView.TIMELINE) return
-        if (cards.map { it.memory.key } == memoryCards.map { it.memory.key }) return
+        // The same cards = the same photos in each (a photo archived or moved out of a card keeps its key, not its count).
+        if (cards.map { it.memory.key to it.items.map { c -> c.id } } == memoryCards.map { it.memory.key to it.items.map { c -> c.id } }) return
         memoryCards = cards
         // A selection or an unbuilt grid: the next drawing picks the cards up (no jump under the finger).
         if (selecting || gridKey == null || filter != GalleryBackup.Filter.ALL) return
