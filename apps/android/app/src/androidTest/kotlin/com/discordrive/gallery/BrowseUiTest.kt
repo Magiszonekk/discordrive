@@ -316,7 +316,8 @@ class BrowseUiTest {
             r["viewerChromeTap"] = waitUntil(2_000) { on { it.chromeShownForTest() } }
             // ⋮ of a photo in the Gallery: the gallery's actions; Info: where, size, dimensions (640 × 480).
             val menu = on { it.menuItems(s, photo).map { m -> m.first } }
-            r["viewerMenu"] = menu == listOf(R.string.ddn_edit, R.string.ddn_info, R.string.viewer_set_wallpaper, R.string.action_move_to_album, R.string.ddn_to_drive, R.string.safe_to_safe, R.string.ddn_show_in_folder, R.string.ddn_delete).map { ctx.getString(it) }
+            // Rules 6 (this instance replays them): favorite and archive come after "move to album".
+            r["viewerMenu"] = menu == listOf(R.string.ddn_edit, R.string.ddn_info, R.string.viewer_set_wallpaper, R.string.action_move_to_album, R.string.ddn_fav_add, R.string.ddn_arc_add, R.string.ddn_to_drive, R.string.safe_to_safe, R.string.ddn_show_in_folder, R.string.ddn_delete).map { ctx.getString(it) }
             val meta = ViewerInfo.read(s, photo)
             val info = on { it.infoLines(s, photo, meta) }
             r["viewerInfo"] = info.contains(ctx.getString(R.string.ddn_info_where, "Galeria / Zdjęcia 1")) && info.any { it.startsWith(ctx.getString(R.string.ddn_info_size, "").trimEnd()) } &&
