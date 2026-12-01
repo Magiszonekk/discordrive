@@ -401,6 +401,7 @@ class DdnViewerActivity : AppCompatActivity() {
             k(R.string.ddn_info_length, R.drawable.ic_cobalt_timer, true, ""),
             k(R.string.ddn_info_camera, R.drawable.ic_cobalt_camera, false, ""),
             k(R.string.ddn_info_exposure, R.drawable.ic_cobalt_aperture, true, ""),
+            k(R.string.ddn_info_town, R.drawable.ic_cobalt_map_pin, false, ""),
             k(R.string.ddn_info_place, R.drawable.ic_cobalt_map_pin, true, ""),
             k(R.string.ddn_info_taken, R.drawable.ic_cobalt_calendar, true, ""),
             k(R.string.ddn_info_added, R.drawable.ic_cobalt_calendar_plus, true, ""),
@@ -829,6 +830,8 @@ class DdnViewerActivity : AppCompatActivity() {
         out += getString(R.string.ddn_info_type, DdnDocumentsProvider.mimeOf(c.name))
         out += getString(R.string.ddn_info_size, Formatter.formatFileSize(this, c.size ?: 0))
         meta?.let { out += ViewerInfo.lines(this, it) }
+        // The town of the position (from the list inside the app).
+        meta?.takeIf { it.lat != null && it.lon != null }?.let { m -> DdnPlaces.towns(this)?.near(m.lat!!, m.lon!!)?.let { out += getString(R.string.ddn_info_town, it.label) } }
         // When it was taken: the manifest (set by the uploader), the phone's table, else the picture's EXIF.
         val taken = c.manifestRef?.let { db.taken(acct)[it] } ?: meta?.taken
         taken?.let { out += getString(R.string.ddn_info_taken, fmt.format(java.util.Date(it))) }

@@ -1282,6 +1282,7 @@ open class DdnActivity : AppCompatActivity() {
             if (galleryView != GalleryView.FAVORITES) pm.menu.add(0, 3, 1, R.string.ddn_favorites)
             if (galleryView != GalleryView.ARCHIVE) pm.menu.add(0, 4, 2, R.string.ddn_archive)
         }
+        if (galleryView == GalleryView.TIMELINE) pm.menu.add(0, 5, 3, R.string.ddn_places)
         if (galleryView == GalleryView.TIMELINE && phoneBar) {
             val sub = pm.menu.addSubMenu(0, 0, 3, R.string.ddn_gb_filter)
             fs.forEachIndexed { i, (f, label) -> sub.add(1, 10 + i, i, label).apply { isCheckable = true; isChecked = f == filter } }
@@ -1294,6 +1295,7 @@ open class DdnActivity : AppCompatActivity() {
                 2 -> openGalleryView(GalleryView.TIMELINE)
                 3 -> openGalleryView(GalleryView.FAVORITES)
                 4 -> openGalleryView(GalleryView.ARCHIVE)
+                5 -> startActivity(Intent(this, DdnPlacesActivity::class.java))
                 in 10..12 -> setFilter(fs[item.itemId - 10].first)
             }
             true

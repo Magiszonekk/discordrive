@@ -78,6 +78,8 @@ object DdnAi {
     /** The account left the phone: forget its settings revision, the cached endpoint and the phone's own copy of the endpoint. */
     fun forget(c: Context) {
         cached = null
+        // The positions of the account's photos (the Places screen) leave the phone with it.
+        runCatching { Db(c).writableDatabase.delete("place", null, null) }
         val p = prefs(c)
         p.edit().apply { p.all.keys.filter { it == "settings_rev" || it.startsWith("settings_rev_") }.forEach { remove(it) } }.apply()
         SecureStore(c).remove(SECRET)
@@ -212,16 +214,34 @@ object DdnAi {
 
     // ── the local table of descriptions (search, "described X of Y") ──
 
-    class Db(c: Context) : SQLiteOpenHelper(c, "ddn-ai.db", null, 2) {
+    class Db(c: Context) : SQLiteOpenHelper(c, "ddn-ai.db", null, 3) {
         override fun onCreate(db: SQLiteDatabase) {
             // ref: manifestRef of the version; state: "ok" (described), "absent" (no description stored with it, asked
             // at `at`), "none" (not describable), "err" (failed, retried later).
             db.execSQL("CREATE TABLE d (account TEXT NOT NULL, ref TEXT NOT NULL, node TEXT NOT NULL, state TEXT NOT NULL, rec TEXT, at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, ref))")
-            onUpgrade(db, 1, 2)
+            onUpgrade(db, 1, 3)
         }
         override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
             // 2: when each version's content was made (manifest takenAt; 0 = not stored), for search by date.
             if (o < 2) db.execSQL("CREATE TABLE taken (account TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account, ref))")
+            // 3: where each photo was taken (GPS from its EXIF, 1e-5 degrees; both null = looked at, no position), for the Places view.
+            if (o < 3) db.execSQL("CREATE TABLE place (account TEXT NOT NULL, ref TEXT NOT NULL, lat INTEGER, lon INTEGER, PRIMARY KEY (account, ref))")
+        }
+
+        fun putPlace(account: String, ref: String, latE5: Int?, lonE5: Int?) = writableDatabase.execSQL("INSERT OR REPLACE INTO place (account, ref, lat, lon) VALUES (?, ?, ?, ?)", arrayOf(account, ref, latE5, lonE5))
+
+        /** Every version looked at for a position (with or without one). */
+        fun placeKnown(account: String): Set<String> {
+            val out = HashSet<String>()
+            readableDatabase.rawQuery("SELECT ref FROM place WHERE account=?", arrayOf(account)).use { c -> while (c.moveToNext()) out += c.getString(0) }
+            return out
+        }
+
+        /** manifestRef → (lat, lon) in 1e-5 degrees, of the versions that have a position. */
+        fun places(account: String): Map<String, Pair<Int, Int>> {
+            val out = HashMap<String, Pair<Int, Int>>()
+            readableDatabase.rawQuery("SELECT ref, lat, lon FROM place WHERE account=? AND lat IS NOT NULL AND lon IS NOT NULL", arrayOf(account)).use { c -> while (c.moveToNext()) out[c.getString(0)] = c.getInt(1) to c.getInt(2) }
+            return out
         }
 
         fun putTaken(account: String, ref: String, at: Long) = writableDatabase.execSQL("INSERT OR REPLACE INTO taken (account, ref, at) VALUES (?, ?, ?)", arrayOf(account, ref, at))

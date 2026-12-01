@@ -79,7 +79,9 @@ class DdnSearchActivity : AppCompatActivity() {
             fun build(r: Map<String, io.github.magiszonekk.discordrive.core.Describe.Record>) {
                 // The date a search matches: when the content was made (manifest), else when it was uploaded.
                 val taken = DdnAi.Db(this).taken(s.acct.accountId)
-                items = files.map { it to Search.Item(it.id, it.name, it.manifestRef?.let(taken::get) ?: it.createdAt, it.manifestRef?.let(r::get)) }
+                // Where it was taken: the town and country of the stored GPS position (read by the Places screen).
+                val where = DdnPlaces.searchWords(this, s.acct.accountId)
+                items = files.map { it to Search.Item(it.id, it.name, it.manifestRef?.let(taken::get) ?: it.createdAt, it.manifestRef?.let(r::get), it.manifestRef?.let(where::get).orEmpty()) }
                 val described = items!!.count { it.second.record != null }
                 main.post { info.text = getString(R.string.ddn_search_ready, files.size, described); search() }
             }
