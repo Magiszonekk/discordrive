@@ -1159,6 +1159,57 @@ class BrowseUiTest {
         f.delete()
     }
 
+    /**
+     * Memories above the timeline: a photo made on today's day two years ago is "2 lata temu" in a card over the first
+     * day; the bar's top is still the top of the list (the card row is not on the scale); tapping the card opens the
+     * photo; archived photos and the Favorites view have no cards; after a rotation the card is still there.
+     */
+    private fun galleryMemories(r: LinkedHashMap<String, Boolean>) {
+        val s = DdnSession.get(ctx)!!
+        val day = java.time.LocalDate.now().minusYears(2)
+        val f = File(ctx.cacheDir, "wspomnienie.jpg")
+        f.outputStream().use { Bitmap.createBitmap(200, 150, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLUE) }.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        android.media.ExifInterface(f.path).apply { setAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL, "%04d:%02d:%02d 12:00:00".format(day.year, day.monthValue, day.dayOfMonth)); saveAttributes() }
+        f.setLastModified(System.currentTimeMillis())
+        DdnUploads.queue(ctx, listOf(Uri.fromFile(f)), null)
+        Thread.sleep(1500)
+        val wm = androidx.work.WorkManager.getInstance(ctx)
+        waitUntil(120_000) { wm.getWorkInfosForUniqueWork(DdnBackup.WORK_NOW).get().all { it.state.isFinished } }
+        s.refresh()
+        val node = s.media(500, null).firstOrNull { it.name == "wspomnienie.jpg" }
+        r["memoryPhotoUploaded"] = node != null
+        ActivityScenario.launch<DdnActivity>(Intent(ctx, DdnActivity::class.java)).use { sc ->
+            sc.onActivity { a -> a.showGalleryForTest() }
+            var cards = emptyList<Pair<String, Int>>()
+            r["memoryCardShown"] = waitUntil(30_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.any { it.first == "2 lata temu" && it.second == 1 } }
+            Log.i("ddn-ui", "memories: $cards")
+            shot("3g-gallery-memories")
+            // The card row is the list's first row; the first photo is not in it, the days are below.
+            var first = -1; var firstItem = -1
+            sc.onActivity { a -> first = a.firstVisibleForTest(); firstItem = a.positionOfItemForTest(0) }
+            r["memoryRowOnTop"] = first == 0 && firstItem >= 2
+            // The bar's top is the top of the list, and the first day is not the card row's.
+            var top = -1
+            sc.onActivity { a -> a.scrubDragForTest(0f); top = a.scrubTargetForTest(); a.scrubReleaseForTest() }
+            r["memoryScrubTopIsListTop"] = top == 0
+            // Tapping the card: the viewer opens at that photo.
+            sc.onActivity { a -> a.tapMemoryForTest(0) }
+            r["memoryCardOpensViewer"] = waitUntil(15_000) { DdnViewerActivity.pending?.any { it.name == "wspomnienie.jpg" } == true }
+            // Rotation keeps the card.
+            val ua = inst.uiAutomation
+            try {
+                ua.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
+                r["memoryCardAfterRotation"] = waitUntil(15_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.any { it.first == "2 lata temu" } }
+            } finally { ua.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE) }
+            // Archived: not a memory (the Gallery's timeline leaves it out).
+            r["memoryArchive"] = s.setAttr(listOf(node!!.id), "archived", true) == "applied"
+            sc.onActivity { a -> a.refreshForTest() }
+            r["memoryGoneWhenArchived"] = waitUntil(20_000) { sc.onActivity { a -> cards = a.memoriesForTest() }; cards.none { it.first == "2 lata temu" } }
+            s.setAttr(listOf(node.id), "archived", false)
+        }
+        f.delete()
+    }
+
     private fun newerRules(sc: InteropScenario, r: LinkedHashMap<String, Boolean>) {
         sc.rpc("rulesNewer")
         val s = DdnSession.get(ctx)!!
@@ -1362,6 +1413,7 @@ class BrowseUiTest {
         // After everything: the account gets an entry from a newer app. A refresh must not end the app; the screen
         // asks for an update instead of a raw engine error (the local copy stays as it was).
         galleryExifDay(r)
+        galleryMemories(r)
         newerRules(sc, r)
         Log.i("ddn-ui", "RESULT $r")
         sc.rpc("done", kotlinx.serialization.json.JsonObject(r.mapValues { JsonPrimitive(it.value) }))

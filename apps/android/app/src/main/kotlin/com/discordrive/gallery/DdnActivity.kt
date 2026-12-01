@@ -87,7 +87,11 @@ open class DdnActivity : AppCompatActivity() {
     private sealed interface Row {
         data class Head(val key: Long, val label: String) : Row
         data class Item(val c: IndexReplica.Child) : Row
+        /** The memories' cards above the timeline (one full-width row; not part of the timeline's scale). */
+        data class Memories(val cards: List<DdnMemories.Card>) : Row
     }
+    /** The Gallery's memories ("On this day", trips and events): worked out on the phone, shown above the timeline. */
+    private var memoryCards: List<DdnMemories.Card> = emptyList()
     private var rows: List<Row> = emptyList()
     /** The open grid's scrubber map (days by position), null in lists without day headers. */
     private var scrubMap: TimelineScrub? = null
@@ -352,7 +356,7 @@ open class DdnActivity : AppCompatActivity() {
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
         uploadIcon.visibility = if (gallery && galleryView != GalleryView.TIMELINE) View.GONE else View.VISIBLE
         if (!gallery) galleryMore.visibility = View.GONE
-        if (!gallery || galleryView != GalleryView.TIMELINE) { backupBar.visibility = View.GONE; legendCard.visibility = View.GONE; entries = emptyMap() }
+        if (!gallery || galleryView != GalleryView.TIMELINE) { backupBar.visibility = View.GONE; legendCard.visibility = View.GONE; entries = emptyMap(); memoryCards = emptyList() }
         thread {
             if (albumsTab) {
                 val open = album
@@ -385,6 +389,7 @@ open class DdnActivity : AppCompatActivity() {
                     showGrid(s, galleryShown, dates)
                     fillTaken(s, account, dates)
                     if (shown.isEmpty() && all.isNotEmpty()) note(getString(R.string.ddn_gb_filter_empty))
+                    if (shownView == GalleryView.TIMELINE) loadMemories(s, account, dates, shownView)
                 }
             } else {
                 val folder = path.last().first
@@ -422,8 +427,11 @@ open class DdnActivity : AppCompatActivity() {
         thread {
             if (DdnTaken.fillMissing(this, s, items) == 0) return@thread
             val dates = DdnTaken.takenAll(this, s.acct.accountId)
+            // What was learned moves photos to other days: the memories are worked out again.
+            val cards = if (wasGallery && galleryView == GalleryView.TIMELINE) runCatching { DdnMemories.cards(this, s, items, dates, fresh = true) }.getOrNull() else null
             main.post {
                 // The Gallery redraws what it shows (the phone's photos too), an album its items.
+                if (cards != null && gallery && galleryView == GalleryView.TIMELINE) memoryCards = cards
                 if (gallery == wasGallery && album == wasAlbum && (gallery || albumsTab)) showGrid(s, if (gallery) galleryShown else items, dates)
             }
         }
@@ -533,7 +541,8 @@ open class DdnActivity : AppCompatActivity() {
         if (at.size < 2) return null
         val rowHeight = dp(92)
         val onScreen = maxOf(1, (resources.displayMetrics.heightPixels * 2 / 3) / rowHeight)
-        return TimelineScrub(at.toIntArray(), day.toLongArray(), rows.size, cols, onScreen)
+        // The memories' row above the first day is not on the bar (its top is the top of the list).
+        return TimelineScrub(at.toIntArray(), day.toLongArray(), rows.size, cols, onScreen, lead = if (rows.firstOrNull() is Row.Memories) 1 else 0)
     }
 
     /** "lis 2024": the month of the row at `position`, for the scrubber's bubble ("Bez daty" for the group without a date). */
@@ -565,7 +574,7 @@ open class DdnActivity : AppCompatActivity() {
     /** The id of the first item on screen (a day header at the top: the item under it); null: nothing there. */
     private fun firstVisibleId(): String? {
         var at = (list.layoutManager as? GridLayoutManager)?.findFirstVisibleItemPosition() ?: return null
-        while (at in rows.indices && rows[at] is Row.Head) at++
+        while (at in rows.indices && rows[at] !is Row.Item) at++
         return idAt(at)
     }
 
@@ -608,6 +617,9 @@ open class DdnActivity : AppCompatActivity() {
         taken = dates
         val level = GridZoom.levels[gridLevel()]
         rows = withDays(items, level.byMonth)
+        // The memories' cards over the timeline (not in a filtered view, albums, Favorites or Archive).
+        if (gallery && galleryView == GalleryView.TIMELINE && filter == GalleryBackup.Filter.ALL && memoryCards.isNotEmpty() && rows.isNotEmpty())
+            rows = listOf<Row>(Row.Memories(memoryCards)) + rows
         keepSelection()
         val key = if (gallery) "gallery:$galleryView" else "album:${album?.first}"
         val keep = if (key == gridKey && anchor == null) list.layoutManager?.onSaveInstanceState() else null
@@ -618,12 +630,13 @@ open class DdnActivity : AppCompatActivity() {
         scrubMap = map
         if (map == null) scrubber.detach() else scrubber.attach(list, map) { monthLabel(map, it) }
         list.layoutManager = GridLayoutManager(this, cols).apply {
-            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() { override fun getSpanSize(position: Int) = if (rows.getOrNull(position) is Row.Head) cols else 1 }
+            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() { override fun getSpanSize(position: Int) = if (rows.getOrNull(position) is Row.Item) 1 else cols }
         }
         list.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun getItemCount() = rows.size
-            override fun getItemViewType(position: Int) = if (rows[position] is Row.Head) 1 else 0
+            override fun getItemViewType(position: Int) = when (rows[position]) { is Row.Head -> 1; is Row.Memories -> 2; else -> 0 }
             override fun onCreateViewHolder(p: ViewGroup, t: Int): RecyclerView.ViewHolder {
+                if (t == 2) return object : RecyclerView.ViewHolder(memoriesView()) {}
                 if (t == 1) {
                     // A day: its date and, while selecting, a circle that selects the whole day.
                     val v = LinearLayout(this@DdnActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPaddingRelative(dp(12), dp(18), dp(8), dp(8)); layoutParams = ViewGroup.LayoutParams(-1, -2) }
@@ -642,10 +655,13 @@ open class DdnActivity : AppCompatActivity() {
             override fun onBindViewHolder(h: RecyclerView.ViewHolder, i: Int, payloads: MutableList<Any>) {
                 // Only the selection (or the sending's progress) changed: the cell keeps its picture.
                 val row = rows[i]
+                // The memories' row does not take part in the selection: it keeps its scroll position.
+                if (payloads.isNotEmpty() && row is Row.Memories) return
                 if (payloads.isNotEmpty() && row is Row.Item) { cellSelection(h.itemView as FrameLayout, row.c); paintBadge(h.itemView as FrameLayout, row.c) } else onBindViewHolder(h, i)
             }
             override fun onBindViewHolder(h: RecyclerView.ViewHolder, i: Int) {
                 val row = rows[i]
+                if (row is Row.Memories) { bindMemories(s, h.itemView as LinearLayout, row.cards, cell); return }
                 if (row is Row.Head) {
                     val v = h.itemView as LinearLayout
                     val all = selecting && dayItems(i).all { (rows[it] as Row.Item).c.id in selected }
@@ -686,6 +702,86 @@ open class DdnActivity : AppCompatActivity() {
         if (anchor != null) GridZoom.anchorRow(anchor, rows.map { (it as? Row.Item)?.c?.id }).takeIf { it >= 0 }?.let { (list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(it, 0) }
         // An empty filter says so itself (the Gallery's note about private albums would be wrong there).
         if (items.isEmpty() && !(gallery && filter != GalleryBackup.Filter.ALL)) note(getString(if (gallery && DdnPrivate.all(this).isNotEmpty()) R.string.ddn_gallery_empty_private else R.string.ddn_gallery_empty))
+    }
+
+    // ── memories ──
+
+    /** Works the cards out off the main thread; the grid is drawn again when they differ from the ones shown. */
+    private fun loadMemories(s: DdnSession, account: List<IndexReplica.Child>, dates: Map<String, Long>, forView: GalleryView) {
+        thread {
+            val cards = runCatching { DdnMemories.cards(this, s, account, dates) }.onFailure { android.util.Log.w("ddn-ui", "memories: ${it.message}") }.getOrDefault(emptyList())
+            main.post { applyMemories(s, cards, forView) }
+        }
+    }
+
+    private fun applyMemories(s: DdnSession, cards: List<DdnMemories.Card>, forView: GalleryView) {
+        if (!gallery || galleryView != forView || forView != GalleryView.TIMELINE) return
+        if (cards.map { it.memory.key } == memoryCards.map { it.memory.key }) return
+        memoryCards = cards
+        // A selection or an unbuilt grid: the next drawing picks the cards up (no jump under the finger).
+        if (selecting || gridKey == null || filter != GalleryBackup.Filter.ALL) return
+        // The row appears above the first day: at the top the list stays at the top, elsewhere on the same photo.
+        val atTop = ((list.layoutManager as? GridLayoutManager)?.findFirstCompletelyVisibleItemPosition() ?: 0) <= 0
+        showGrid(s, galleryShown, taken, if (atTop) null else firstVisibleId())
+    }
+
+    /** The row's frame: the heading and the cards' strip (filled by [bindMemories]). */
+    private fun memoriesView(): LinearLayout {
+        val v = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = ViewGroup.LayoutParams(-1, -2); setPaddingRelative(0, dp(8), 0, dp(4)) }
+        v.addView(TextView(this).apply {
+            androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_RowTitle)
+            text = getString(R.string.ddn_memories); setPaddingRelative(dp(12), 0, dp(12), dp(8))
+            // A heading for TalkBack's list of headings.
+            androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
+        })
+        v.addView(RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@DdnActivity, LinearLayoutManager.HORIZONTAL, false)
+            clipToPadding = false; setPaddingRelative(dp(12), 0, dp(12), 0); overScrollMode = View.OVER_SCROLL_NEVER
+        }, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+        return v
+    }
+
+    /** A card's words: "2 lata temu" / "12–15 sierpnia 2023" over "14 zdjęć". */
+    private fun memoryTitle(m: io.github.magiszonekk.discordrive.core.Memories.Memory): String =
+        if (m.kind == io.github.magiszonekk.discordrive.core.Memories.Kind.ON_THIS_DAY) plq(R.plurals.ddn_mem_years_ago, m.yearsAgo, m.yearsAgo)
+        else io.github.magiszonekk.discordrive.core.Memories.rangeLabel(m.from, m.to, java.util.Locale.getDefault())
+
+    private fun bindMemories(s: DdnSession, v: LinearLayout, cards: List<DdnMemories.Card>, cell: Int) {
+        val strip = v.getChildAt(1) as RecyclerView
+        val w = (resources.displayMetrics.widthPixels * 0.36f).toInt().coerceIn(dp(120), dp(180))
+        strip.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+            override fun getItemCount() = cards.size
+            override fun onCreateViewHolder(p: ViewGroup, t: Int): RecyclerView.ViewHolder {
+                val f = FrameLayout(this@DdnActivity).apply {
+                    layoutParams = RecyclerView.LayoutParams(w, w * 4 / 3).apply { marginEnd = dp(8) }
+                    setBackgroundResource(R.drawable.bg_cobalt_icon); clipToOutline = true; isClickable = true
+                }
+                f.addView(ImageView(this@DdnActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1))
+                f.addView(View(this@DdnActivity).apply { setBackgroundResource(R.drawable.bg_cobalt_scrim_bottom) }, FrameLayout.LayoutParams(-1, dp(84), Gravity.BOTTOM))
+                val words = LinearLayout(this@DdnActivity).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(dp(10), 0, dp(10), dp(10)) }
+                words.addView(TextView(this@DdnActivity).apply { androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_RowTitle); setTextColor(getColor(R.color.cobalt_on_scrim)); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+                words.addView(TextView(this@DdnActivity).apply { androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_RowSub); setTextColor(getColor(R.color.cobalt_on_scrim)); alpha = 0.8f; maxLines = 1 })
+                f.addView(words, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+                return object : RecyclerView.ViewHolder(f) {}
+            }
+            override fun onBindViewHolder(h: RecyclerView.ViewHolder, i: Int) {
+                val card = cards[i]
+                val f = h.itemView as FrameLayout
+                val img = f.getChildAt(0) as ImageView
+                val words = f.getChildAt(2) as LinearLayout
+                val title = memoryTitle(card.memory)
+                val sub = plq(R.plurals.ddn_mem_photos, card.items.size, card.items.size)
+                (words.getChildAt(0) as TextView).text = title
+                (words.getChildAt(1) as TextView).text = sub
+                f.contentDescription = "$title, $sub"
+                img.setImageDrawable(null); img.clearColorFilter(); img.scaleType = ImageView.ScaleType.CENTER_CROP
+                fun typeIcon() { img.setImageResource(R.drawable.ic_cobalt_image); img.setColorFilter(getColor(R.color.cobalt_muted)); img.scaleType = ImageView.ScaleType.CENTER_INSIDE }
+                img.tag = null
+                if (thumbsOn && !card.cover.thumbHidden) DdnThumbs.into(s, card.cover.manifestRef, img, w) { typeIcon() } else typeIcon()
+                // The viewer pages through the memory's photos (oldest first), starting at the one on the card.
+                f.setOnClickListener { if (!selecting) open(card.cover, card.items) }
+            }
+        }
     }
 
     // ── selection ──
@@ -1329,7 +1425,7 @@ open class DdnActivity : AppCompatActivity() {
     internal fun legendShownForTest(): Boolean = legendCard.visibility == View.VISIBLE
     internal fun setFilterForTest(f: GalleryBackup.Filter) = setFilter(f)
     /** Items shown (day headers left out). */
-    internal fun itemCountForTest(): Int = (list.adapter?.itemCount ?: -1).let { n -> if (n < 0) n else n - rows.count { it is Row.Head } }
+    internal fun itemCountForTest(): Int = (list.adapter?.itemCount ?: -1).let { n -> if (n < 0) n else n - rows.count { it !is Row.Item } }
     /** Adapter position of the n-th item (headers skipped). */
     internal fun positionOfItemForTest(n: Int): Int = rows.withIndex().filter { it.value is Row.Item }.getOrNull(n)?.index ?: -1
     internal fun idOfNameForTest(name: String): String? = itemsNow().firstOrNull { it.name == name }?.id
@@ -1396,12 +1492,16 @@ open class DdnActivity : AppCompatActivity() {
     }
 
     internal fun isGalleryForTest(): Boolean = gallery
+    /** The memories' cards as shown: their words (title, number of photos). */
+    /** A tap on the n-th memory card. */
+    internal fun tapMemoryForTest(n: Int) { (rows.firstOrNull() as? Row.Memories)?.cards?.getOrNull(n)?.let { open(it.cover, it.items) } }
+    internal fun memoriesForTest(): List<Pair<String, Int>> = (rows.firstOrNull() as? Row.Memories)?.cards?.map { memoryTitle(it.memory) to it.items.size } ?: emptyList()
     /** The date the item is shown under (taken, else added). */
     internal fun dateOfForTest(c: IndexReplica.Child): Long = dateOf(c)
     /** Day headers with the names of the items under each, in list order. */
     internal fun daysForTest(): List<Pair<String, List<String>>> {
         val out = ArrayList<Pair<String, MutableList<String>>>()
-        for (r in rows) when (r) { is Row.Head -> out += r.label to ArrayList(); is Row.Item -> out.lastOrNull()?.second?.add(r.c.name) }
+        for (r in rows) when (r) { is Row.Head -> out += r.label to ArrayList(); is Row.Item -> out.lastOrNull()?.second?.add(r.c.name); is Row.Memories -> {} }
         return out
     }
 
