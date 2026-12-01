@@ -66,6 +66,8 @@ open class DdnActivity : AppCompatActivity() {
     private lateinit var selTrash: View
     /** The Gallery: ⋮ (filter, legend), the copy's state over the grid, the one-time legend. */
     private lateinit var galleryMore: View
+    /** The bar's upload icon: not in the Gallery's Favorites and Archive (a photo added there would sit in neither). */
+    private lateinit var uploadIcon: View
     private lateinit var backupBar: LinearLayout
     private lateinit var backupText: TextView
     private lateinit var backupOn: TextView
@@ -169,7 +171,7 @@ open class DdnActivity : AppCompatActivity() {
         }.also { into.addView(it, LinearLayout.LayoutParams(dp(48), dp(48))) }
         barIcon(bar, R.drawable.ic_cobalt_search, R.string.ddn_search) { startActivity(Intent(this@DdnActivity, DdnSearchActivity::class.java)) }
         // Upload into the open place: the folder (Files), the album, the Gallery.
-        barIcon(bar, R.drawable.ic_cobalt_upload, R.string.ddn_upload) { pick.launch(arrayOf("*/*")) }
+        uploadIcon = barIcon(bar, R.drawable.ic_cobalt_upload, R.string.ddn_upload) { pick.launch(arrayOf("*/*")) }
         barIcon(bar, R.drawable.ic_lock, R.string.safe_title) { DdnSafeActivity.open(this@DdnActivity) }
         barIcon(bar, R.drawable.ic_cobalt_settings, R.string.ddn_settings) { startActivity(Intent(this@DdnActivity, DdnSettingsActivity::class.java)) }
         galleryMore = barIcon(bar, R.drawable.ic_cobalt_more, R.string.ddn_more) { v -> galleryMenu(v) }
@@ -348,6 +350,7 @@ open class DdnActivity : AppCompatActivity() {
         crumbs.setOnClickListener { if (path.size > 1) { endSelection(); path.removeAt(path.size - 1); show() } }
         status.text = s.lastError?.let { if (io.github.magiszonekk.discordrive.core.ErrorText.needsUpdate(it)) getString(R.string.ddn_err_update) else getString(R.string.ddn_offline, DdnErrors.bare(this, it)) } ?: ""
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
+        uploadIcon.visibility = if (gallery && galleryView != GalleryView.TIMELINE) View.GONE else View.VISIBLE
         if (!gallery) galleryMore.visibility = View.GONE
         if (!gallery || galleryView != GalleryView.TIMELINE) { backupBar.visibility = View.GONE; legendCard.visibility = View.GONE; entries = emptyMap() }
         thread {
@@ -1304,6 +1307,8 @@ open class DdnActivity : AppCompatActivity() {
     internal fun findRecycler(): RecyclerView? = if (::list.isInitialized) list else null
     internal fun openFolderForTest(id: String, name: String) { gallery = false; nav.selectedItemId = 1; path += id to name; show() }
     internal fun showGalleryForTest() { nav.selectedItemId = 2 }
+    internal fun uploadIconShownForTest(): Boolean = uploadIcon.visibility == View.VISIBLE
+    internal fun openGalleryViewForTest(v: GalleryView) = openGalleryView(v)
     internal fun statusForTest(): String = status.text.toString()
     internal fun refreshForTest() = refresh()
     internal fun showAlbumsForTest() { nav.selectedItemId = 3 }

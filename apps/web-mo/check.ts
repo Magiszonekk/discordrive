@@ -2403,12 +2403,16 @@ try {
       await p.waitForFunction(() => document.querySelectorAll("[data-ddn=row]").length >= 1, null, { timeout: 30_000 });
       fa[`ui_${v}`] = await dayNames();
       fa[`title_${v}`] = await p.textContent("[data-ddn-ui=folder-title]");
+      // Nothing is added or made in a view (QA #151): no New album, Add photos, drop zone.
+      fa[`controls_${v}`] = await p.evaluate(() => ["new-folder"].map((x) => document.querySelector<HTMLElement>(`[data-ddn=${x}]`)!.offsetParent === null).concat(["upload-btn", "dropzone"].map((x) => document.querySelector<HTMLElement>(`[data-ddn-ui=${x}]`)!.offsetParent === null)));
       if (v === "favorites") await shot(p, "35b-gallery-favorites");
     }
     await p.evaluate(`(() => { history.pushState(null, "", "/gallery"); dispatchEvent(new PopStateEvent("popstate")); })()`);
     await p.waitForFunction(() => /^(Gallery|Galeria)$/.test(document.querySelector("[data-ddn-ui=folder-title]")?.textContent ?? ""), null, { timeout: 30_000 });
     await p.waitForFunction(() => [...document.querySelectorAll("[data-ddn=row]")].some((x) => x.textContent?.includes("g-dzien-9")) && ![...document.querySelectorAll("[data-ddn=row]")].some((x) => x.textContent?.includes("g-dzien-12")), null, { timeout: 30_000 }).catch(() => {});
     fa.uiTimeline = await dayNames();
+    // Back in the timeline the controls are there again.
+    fa.controls_timeline = await p.evaluate(() => ["new-folder"].map((x) => document.querySelector<HTMLElement>(`[data-ddn=${x}]`)!.offsetParent !== null).concat(["upload-btn"].map((x) => document.querySelector<HTMLElement>(`[data-ddn-ui=${x}]`)!.offsetParent !== null)));
     await p.locator("[data-ddn=row]", { hasText: "g-dzien-9" }).click({ button: "right", position: { x: 10, y: 10 } });
     await p.waitForSelector("[data-ddn=row-menu]:not([hidden])");
     fa.menuHas = await p.$$eval("[data-ddn=row-menu] button", (b) => b.map((x) => x.getAttribute("data-ddn")));
@@ -3019,7 +3023,8 @@ try {
         o.counts.fav === 2 && o.counts.arc === 3 && o.counts.timeline >= 1 &&
         eq(o.ui_favorites, ["g-dzien-12", "g-dzien-9"]) && eq(o.ui_archive, ["g-dzien-10", "g-dzien-11", "g-dzien-12"]) && eq(o.uiTimeline, ["g-dzien-9"]) &&
         /Favorites|Ulubione/.test(String(o.title_favorites)) && /Archive|Archiwum/.test(String(o.title_archive)) &&
-        (o.menuHas as string[]).includes("menu-fav-remove") && (o.menuHas as string[]).includes("menu-arc-add") && o.archivedFromMenu === true && o.undoBack === true
+        eq(o.controls_favorites, [true, true, true]) && eq(o.controls_archive, [true, true, true]) && eq(o.controls_timeline, [true, true]) &&
+                (o.menuHas as string[]).includes("menu-fav-remove") && (o.menuHas as string[]).includes("menu-arc-add") && o.archivedFromMenu === true && o.undoBack === true
       );
     })(),
     albumCovers: (() => {
