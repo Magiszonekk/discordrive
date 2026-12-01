@@ -30,6 +30,7 @@ import {
   RULES_VERSION,
   SYSTEM_IDS,
   NODE_ATTRS,
+  RULES6_ATTRS,
   type ChangeMark,
   type ContentRef,
   type CreateOp,
@@ -231,8 +232,13 @@ export function spaceOf(s: IndexStore, id: NodeId): Space {
  */
 export function rulesVersionFor(s: IndexStore, op: Operation, base: number): number {
   const ops = op.type === "group" ? op.ops : [op];
-  // Rules 5: an attribute op exists only from rules 5 on (written only when someone uses it).
-  if (base < 5 && ops.some((o) => o.type === "set_attr")) return 5;
+  // Rules 5/6: an attribute op exists only from rules 5 on (written only when someone uses it); the
+  // attributes added in 6 (`favorite`, `archived`) need rules 6. The later of the two wins.
+  let attrNeed = 0;
+  for (const o of ops) {
+    if (o.type === "set_attr") attrNeed = Math.max(attrNeed, (RULES6_ATTRS as readonly unknown[]).includes(o.attr) ? 6 : 5);
+  }
+  if (attrNeed > base) return attrNeed;
   if (base >= 4) return base;
   const inGallery = (id: NodeId | undefined) => id !== undefined && (id === GALLERY_ID || (!!s.getNode(id) && spaceOf(s, id) === "gallery"));
   for (const o of ops) {

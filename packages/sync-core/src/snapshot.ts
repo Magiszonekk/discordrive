@@ -7,7 +7,7 @@
 
 import { applyEntries, initIndex, type ApplyResult } from "./apply.js";
 import { MemoryIndexStore, type IndexStore } from "./store.js";
-import { MIN_REPLAY_RULES_VERSION, RULES_VERSION, type IndexMeta, type LogEntry, type NodeRecord, type UploadRecord } from "./types.js";
+import { MIN_REPLAY_RULES_VERSION, NODE_ATTRS, RULES_VERSION, type IndexMeta, type LogEntry, type NodeAttrs, type NodeRecord, type UploadRecord } from "./types.js";
 
 export const SNAPSHOT_FORMAT = "ddn-index-snapshot";
 /** 2: FileVersion.plaintextSha256 and tzOffsetMin (rules v2). */
@@ -74,6 +74,14 @@ export function replay(entries: Iterable<LogEntry>, store: IndexStore = new Memo
   return { store, results };
 }
 
+// Rules 5/6 attributes, in NODE_ATTRS order (canonical key order). Absent when none is set, so a
+// node without attributes — and any state written before rules 5 — stays byte-identical.
+function canonicalAttrs(a: NodeAttrs | undefined): { attrs?: NodeAttrs } {
+  const out: NodeAttrs = {};
+  for (const k of NODE_ATTRS) if (a?.[k]) out[k] = true;
+  return Object.keys(out).length ? { attrs: out } : {};
+}
+
 // Fixed key order, so JSON.stringify output is canonical.
 function canonicalNode(n: NodeRecord): NodeRecord {
   return {
@@ -109,8 +117,8 @@ function canonicalNode(n: NodeRecord): NodeRecord {
         }
       : null,
     conflictOf: n.conflictOf ? { nodeId: n.conflictOf.nodeId, seq: n.conflictOf.seq } : null,
-    // Rules 5, optional: absent when none is set, so older states stay byte-identical.
-    ...(n.attrs?.thumbHidden ? { attrs: { thumbHidden: true as const } } : {}),
+    // Rules 5/6, optional: absent when none is set, so older states stay byte-identical.
+    ...canonicalAttrs(n.attrs),
   };
 }
 
