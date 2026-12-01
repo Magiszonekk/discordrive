@@ -447,7 +447,11 @@ class BrowseUiTest {
         sess.setAttr(media.toList(), "archived", false)
         sess.setAttr(media.toList(), "favorite", false)
         r["selFavArchiveUndone"] = waitUntil { media.all { sess.node(it)?.let { n -> !n.favorite && !n.archived } == true } } && sess.media(100, null).map { it.id }.containsAll(media)
-        s.onActivity { a -> a.showGalleryForTest() }
+        // The undo went through the session, not the screen: the list is read again, and waited for until the
+        // photos are back in the timeline (the long press below needs a row to stand on).
+        s.onActivity { a -> a.refreshForTest() }
+        r["selTimelineBackAfterUndo"] = waitUntil { items(s) >= media.size }
+        s.onActivity { a -> first = a.positionOfItemForTest(0) }
         // Back ends the selection (and the bars come back), it does not leave the screen.
         s.onActivity { a -> a.longPressForTest(first) }
         s.onActivity { a -> a.backForTest() }
