@@ -53,7 +53,7 @@ interface IndexReplica : AutoCloseable {
      * Files whose name ends with one of `extensions` (lower case, with the dot), anywhere outside the
      * trash, newest version first: the Gallery. `limit` per call, `after` = the createdAt/id of the last one.
      */
-    fun media(extensions: List<String>, limit: Int, after: Pair<Long, String>? = null, space: String? = null): List<Child> = emptyList()
+    fun media(extensions: List<String>, limit: Int, after: Pair<Long, String>? = null, space: String? = null, view: String? = null): List<Child> = emptyList()
 
     /**
      * Rules 4 (the Gallery): the rules version an operation is written with: 4 when it touches the Gallery (its
@@ -312,7 +312,18 @@ class AccountSync(
     fun move(ids: List<String>, parentId: String): JsonObject = commit(group(ids.map { id -> buildJsonObject { put("type", "move"); put("nodeId", id); put("parentId", parentId) } }))
 
     /** Rules 5: hide (or show again) the thumbnail of files on every device of the account. */
-    fun setThumbHidden(ids: List<String>, hidden: Boolean): JsonObject = commit(group(ids.map { id -> buildJsonObject { put("type", "set_attr"); put("nodeId", id); put("attr", "thumbHidden"); put("value", hidden) } }))
+    fun setThumbHidden(ids: List<String>, hidden: Boolean): JsonObject = setAttr(ids, "thumbHidden", hidden)
+
+    /**
+     * Set or clear a display attribute of files (`set_attr`): `thumbHidden` (rules 5), `favorite` and `archived`
+     * (rules 6). One operation (a group for several). An attribute of rules 6 is refused here (nothing written)
+     * while the instance replays older rules: it would refuse the op, and every older client stops at it.
+     */
+    fun setAttr(ids: List<String>, attr: String, value: Boolean): JsonObject {
+        require(attr in ATTRS) { "unknown attribute $attr" }
+        check(if (minRulesForAttr(attr) >= 6) attrs6Available() else attrsAvailable()) { "the instance does not support this yet" }
+        return commit(group(ids.map { id -> buildJsonObject { put("type", "set_attr"); put("nodeId", id); put("attr", attr); put("value", value) } }))
+    }
 
     /** Back from the trash to where they were (or "Odzyskane" when that folder is gone). */
     fun restore(ids: List<String>): JsonObject = commit(group(ids.map { id -> buildJsonObject { put("type", "restore"); put("nodeId", id) } }))
@@ -364,7 +375,7 @@ class AccountSync(
     /** The instance replays rules 5 (file attributes: a hidden thumbnail). Asked like [galleryAvailable]. */
     @Volatile var attrsKnown: Boolean? = null
         private set
-    fun attrsAvailable(): Boolean = attrsKnown ?: runCatching { (api.health()["rulesVersion"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0) >= 5 }
+    fun attrsAvailable(): Boolean = attrsKnown ?: runCatching { canWriteAttr(api.health()["rulesVersion"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0, "thumbHidden") }
         .getOrElse { return false }.also { attrsKnown = it }
 
     /**
@@ -374,7 +385,7 @@ class AccountSync(
      */
     @Volatile var attrs6Known: Boolean? = null
         private set
-    fun attrs6Available(): Boolean = attrs6Known ?: runCatching { (api.health()["rulesVersion"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0) >= 6 }
+    fun attrs6Available(): Boolean = attrs6Known ?: runCatching { canWriteAttr(api.health()["rulesVersion"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0, "favorite") }
         .getOrElse { return false }.also { attrs6Known = it }
 
     /** A folder named `name` in `parentId` (outside the trash), made when there is none. Returns its ID. */
@@ -404,6 +415,15 @@ class AccountSync(
     }
 
     companion object {
+        /** The attributes `set_attr` knows (the sync core's NODE_ATTRS). */
+        val ATTRS = setOf("thumbHidden", "favorite", "archived")
+
+        /** The lowest rules version an instance must replay before this client may write `attr` (the sync core's minRulesForAttr). */
+        fun minRulesForAttr(attr: String): Int = if (attr == "favorite" || attr == "archived") 6 else 5
+
+        /** Whether an instance replaying rules `instanceRules` takes a `set_attr` of `attr`; an older one refuses the op. */
+        fun canWriteAttr(instanceRules: Int, attr: String): Boolean = attr in ATTRS && instanceRules >= minRulesForAttr(attr)
+
         /**
          * New device by pairing: show `pending.offer` (QR), poll [InstanceApi.pairingTake] until the other
          * device answered, compare the code, then [finishPairing].

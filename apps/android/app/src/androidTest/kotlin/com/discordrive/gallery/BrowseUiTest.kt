@@ -432,6 +432,22 @@ class BrowseUiTest {
         // (The list is read again after the action: until then its rows still say "visible".)
         val shown = waitUntil { var done = false; s.onActivity { a -> a.selectAllForTest(); done = a.runSelectionActionForTest(a.getString(R.string.ddn_thumbs_show)) }; done }
         r["selShowThumbsAll"] = shown && waitUntil { media.all { sess.node(it)?.thumbHidden == false } }
+        // Rules 6: favorites and the archive. The selection's menu offers both; a favorite stays in the timeline, an
+        // archived photo leaves it (and stays in the archive view and in the album listing); undone, all is as before.
+        var favLabel = ""
+        var arcLabel = ""
+        s.onActivity { a -> a.selectAllForTest(); favLabel = a.getString(R.string.ddn_fav_add); arcLabel = a.getString(R.string.ddn_arc_add); ok = a.selectionMenuForTest(sess.media(10, null)).containsAll(listOf(favLabel, arcLabel)) }
+        r["selMenuFavArchive"] = ok
+        s.onActivity { a -> ok = a.runSelectionActionForTest(favLabel) }
+        r["selFavoriteAll"] = ok && waitUntil { media.all { sess.node(it)?.favorite == true } } && sess.media(100, null).map { it.id }.containsAll(media)
+        s.onActivity { a -> a.selectAllForTest(); ok = a.runSelectionActionForTest(a.getString(R.string.ddn_arc_add)) }
+        r["selArchiveAll"] = ok && waitUntil { media.all { sess.node(it)?.archived == true } } && sess.media(100, null).none { it.id in media } &&
+            sess.media(100, null, emptySet(), GalleryView.ARCHIVE).map { it.id }.containsAll(media) && sess.media(100, null, emptySet(), GalleryView.ALL).map { it.id }.containsAll(media)
+        // Undo both through the same code path (the archive's menu says "remove" now).
+        sess.setAttr(media.toList(), "archived", false)
+        sess.setAttr(media.toList(), "favorite", false)
+        r["selFavArchiveUndone"] = waitUntil { media.all { sess.node(it)?.let { n -> !n.favorite && !n.archived } == true } } && sess.media(100, null).map { it.id }.containsAll(media)
+        s.onActivity { a -> a.showGalleryForTest() }
         // Back ends the selection (and the bars come back), it does not leave the screen.
         s.onActivity { a -> a.longPressForTest(first) }
         s.onActivity { a -> a.backForTest() }

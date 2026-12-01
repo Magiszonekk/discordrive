@@ -55,8 +55,8 @@ class InteropScenario(private val rpcUrl: String, private val server: String, pr
         override fun leaseGuard(op: JsonObject): List<String> = rpc("guard", op).jsonArray.map { it.jsonPrimitive.content }
         override fun stateSha256(): String = rpc("sha").jsonPrimitive.content
         override fun children(parentId: String): List<IndexReplica.Child> = rows(rpc("children", JsonPrimitive(parentId)))
-        override fun media(extensions: List<String>, limit: Int, after: Pair<Long, String>?, space: String?): List<IndexReplica.Child> =
-            rows(rpc("media", buildJsonObject { put("e", JsonArray(extensions.map { JsonPrimitive(it) })); space?.let { put("s", it) } }))
+        override fun media(extensions: List<String>, limit: Int, after: Pair<Long, String>?, space: String?, view: String?): List<IndexReplica.Child> =
+            rows(rpc("media", buildJsonObject { put("e", JsonArray(extensions.map { JsonPrimitive(it) })); space?.let { put("s", it) }; view?.let { put("v", it) } }))
         override fun rulesVersionFor(op: JsonObject): Int = rpc("rulesFor", op).jsonPrimitive.int
         override fun spaceOf(id: String): String = rpc("space", JsonPrimitive(id)).jsonPrimitive.content
         override fun trash(): List<IndexReplica.Child> = rows(rpc("trash"))
@@ -248,6 +248,22 @@ class InteropScenario(private val rpcUrl: String, private val server: String, pr
         results["phoneReadsFavArchived"] = f6.getValue("found").jsonPrimitive.boolean && a6.getValue("rules6").jsonPrimitive.int >= 2 &&
             sync.replica.node(gup.nodeId)?.let { it.favorite && it.archived && !it.thumbHidden } == true &&
             sync.replica.media(listOf(".jpg"), 100, null, "gallery").first { it.id == gup.nodeId }.let { it.favorite && it.archived }
+        // The phone's own lists: the timeline (media view "timeline") leaves the archived photo out, "archive" and
+        // "favorites" list it, "everything" (search, AI) still has it; an album listing never hides it.
+        val galleryIds = { v: String? -> sync.replica.media(listOf(".jpg"), 100, null, "gallery", v).map { it.id } }
+        results["phoneTimelineSkipsArchived"] = gup.nodeId !in galleryIds("timeline") && gup.nodeId in galleryIds("archive") && gup.nodeId in galleryIds("favorites") && gup.nodeId in galleryIds(null)
+        results["phoneAlbumKeepsArchived"] = sync.replica.albums(listOf(".jpg"), "gallery").any { it.id == album && it.count >= 1 }
+        // The phone writes both (rules 6 on this instance): the TS device reads them.
+        rpc("attr6", buildJsonObject { put("name", "IMG_G1.jpg"); put("attr", "favorite"); put("value", false) })
+        rpc("attr6", buildJsonObject { put("name", "IMG_G1.jpg"); put("attr", "archived"); put("value", false) })
+        sync.pull()
+        results["phoneAttrs6Available"] = sync.attrs6Available()
+        results["phoneWritesFavArchived"] = sync.setAttr(listOf(gup.nodeId), "favorite", true).str("outcome") == "applied" && sync.setAttr(listOf(gup.nodeId), "archived", true).str("outcome") == "applied" &&
+            sync.replica.node(gup.nodeId)?.let { it.favorite && it.archived } == true
+        val w6 = rpc("attr6read", buildJsonObject { put("name", "IMG_G1.jpg") }).jsonObject
+        results["webSeesPhoneFavArchived"] = w6.getValue("favorite").jsonPrimitive.boolean && w6.getValue("archived").jsonPrimitive.boolean && w6.getValue("rules6").jsonPrimitive.int >= 2
+        results["phoneRefusesUnknownAttr"] = runCatching { sync.setAttr(listOf(gup.nodeId), "bogus", true) }.isFailure
+        sync.setAttr(listOf(gup.nodeId), "favorite", false); sync.setAttr(listOf(gup.nodeId), "archived", false)
         rpc("attr6", buildJsonObject { put("name", "IMG_G1.jpg"); put("attr", "favorite"); put("value", false) })
         rpc("attr6", buildJsonObject { put("name", "IMG_G1.jpg"); put("attr", "archived"); put("value", false) })
         sync.pull()

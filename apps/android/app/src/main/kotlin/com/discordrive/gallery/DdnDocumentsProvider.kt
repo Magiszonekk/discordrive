@@ -53,7 +53,7 @@ class DdnDocumentsProvider : DocumentsProvider() {
         val s = session() ?: return c
         val locked = DdnPrivate.all(context!!)
         // The newest photos and videos first (a folder of their own at the top of the account).
-        if (parentDocumentId == RECENT) { for (n in s.media(200, null, locked)) c.row(n); return c }
+        if (parentDocumentId == RECENT) { for (n in s.media(200, null, locked, GalleryView.ALL)) c.row(n); return c }
         if (parentDocumentId == "root") c.dir(RECENT, context!!.getString(R.string.ddn_saf_recent))
         for (n in s.children(parentDocumentId)) if (n.id !in locked) c.row(n)
         return c
@@ -63,7 +63,7 @@ class DdnDocumentsProvider : DocumentsProvider() {
     override fun queryRecentDocuments(rootId: String, projection: Array<out String>?): Cursor {
         val c = MatrixCursor(projection ?: DOC_COLS)
         val s = session() ?: return c
-        for (n in s.media(64, null, DdnPrivate.all(context!!))) c.row(n)
+        for (n in s.media(64, null, DdnPrivate.all(context!!), GalleryView.ALL)) c.row(n)
         return c
     }
 

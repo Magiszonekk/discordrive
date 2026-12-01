@@ -73,10 +73,10 @@ class JsIndexReplica(private val engine: JsEngine) : IndexReplica {
     override fun children(parentId: String): List<IndexReplica.Child> =
         rows(call("__ddnIx.children(${json.encodeToString(JsonElement.serializer(), JsonPrimitive(parentId))})"))
 
-    override fun media(extensions: List<String>, limit: Int, after: Pair<Long, String>?, space: String?): List<IndexReplica.Child> {
+    override fun media(extensions: List<String>, limit: Int, after: Pair<Long, String>?, space: String?, view: String?): List<IndexReplica.Child> {
         val ext = json.encodeToString(JsonElement.serializer(), JsonArray(extensions.map { JsonPrimitive(it) }))
         val a = if (after == null) "null" else "[${after.first}, ${json.encodeToString(JsonElement.serializer(), JsonPrimitive(after.second))}]"
-        return rows(call("__ddnIx.media($ext, $limit, $a, ${str(space)})"))
+        return rows(call("__ddnIx.media($ext, $limit, $a, ${str(space)}, ${str(view)})"))
     }
 
     override fun rulesVersionFor(op: JsonObject): Int = call("__ddnIx.rulesFor(${json.encodeToString(JsonElement.serializer(), op)})").toInt()
@@ -276,7 +276,7 @@ globalThis.__ddnIx = (function () {
     // Albums: the media list (built and kept by media()) grouped by folder; newest first. In the Gallery the
     // photos right in its root have no album.
     albums: function (exts, space) {
-      this.media(exts, 0, null, space || null);
+      this.media(exts, 0, null, space || null, null);
       var by = {}, order = [];
       for (var n of mediaCache.list) {
         if (space === "gallery" && n.parentId === S.GALLERY_ID) continue;
@@ -310,8 +310,10 @@ globalThis.__ddnIx = (function () {
     space: function (id) { return st.getNode(id) ? S.spaceOf(st, id) : "drive"; },
     // Media files outside the trash (of one space: "gallery" / "drive", or all), newest first. Built once per
     // head and kept (sorted).
-    media: function (exts, limit, after, space) {
-      var head = st.getMeta().headSeq, key = exts.join(",") + "|" + (space || "");
+    // view: null = every file; "timeline" = the Gallery's timeline (archived photos left out); "favorites" / "archive" =
+    // only the photos with that attribute (rules 6). Albums (albums(), children) always see everything.
+    media: function (exts, limit, after, space, view) {
+      var head = st.getMeta().headSeq, key = exts.join(",") + "|" + (space || "") + "|" + (view || "");
       if (!mediaCache || mediaCache.head !== head || mediaCache.key !== key) {
         var list = [];
         for (var n of st.allNodes()) {
@@ -320,6 +322,10 @@ globalThis.__ddnIx = (function () {
           for (var i = 0; i < exts.length; i++) if (lower.endsWith(exts[i])) { ok = true; break; }
           if (!ok || S.inTrash(st, n.id)) continue;
           if (space && S.spaceOf(st, n.id) !== space) continue;
+          var at = n.attrs || {};
+          if (view === "timeline" && at.archived) continue;
+          if (view === "favorites" && !at.favorite) continue;
+          if (view === "archive" && !at.archived) continue;
           list.push(n);
         }
         list.sort(function (a, b) { return b.content.createdAt - a.content.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0); });

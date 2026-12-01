@@ -684,6 +684,11 @@ class DdnViewerActivity : AppCompatActivity() {
         out += getString(R.string.ddn_info) to { showInfo(c) }
         if (photo) out += getString(R.string.viewer_set_wallpaper) to { startActivity(Intent(this, DdnWallpaperActivity::class.java).putExtra(DdnWallpaperActivity.EXTRA_ID, c.id)) }
         if (media) out += getString(R.string.action_move_to_album) to { pickAlbum(c) }
+        // Rules 6: favorite and archive, for the Gallery's photos (every device of the account sees them).
+        if (media && place.inGallery && s.attrs6Known) {
+            out += getString(if (c.favorite) R.string.ddn_fav_remove else R.string.ddn_fav_add) to { setAttr(c, "favorite", !c.favorite) }
+            out += getString(if (c.archived) R.string.ddn_arc_remove else R.string.ddn_arc_add) to { setAttr(c, "archived", !c.archived) }
+        }
         if (s.gallerySpaceKnown) {
             if (place.inGallery) out += getString(R.string.ddn_to_drive) to { DdnPick.driveFolder(this, s) { to -> move(c, to, getString(R.string.ddn_moved_to_drive)) } }
             else if (media) out += getString(R.string.ddn_to_gallery) to { move(c, s.galleryRoot, getString(R.string.ddn_moved_to_gallery)) }
@@ -720,6 +725,21 @@ class DdnViewerActivity : AppCompatActivity() {
             main.post {
                 if (now != null) moved(now)
                 r.onSuccess { Toast.makeText(this, moveOutcome(this, it, done), Toast.LENGTH_SHORT).show() }
+                    .onFailure { Toast.makeText(this, DdnErrors.text(this, it), Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
+    private fun setAttr(c: IndexReplica.Child, attr: String, on: Boolean) {
+        val s = DdnSession.get(this) ?: return
+        thread {
+            val r = runCatching { s.setAttr(listOf(c.id), attr, on) }
+            // The file as it is now: the menu (and the next ⋮) says the new state.
+            val now = runCatching { s.node(c.id) }.getOrNull()
+            main.post {
+                if (now != null) moved(now)
+                val fav = attr == "favorite"
+                r.onSuccess { Toast.makeText(this, getString(if (fav) (if (on) R.string.ddn_fav_done else R.string.ddn_fav_undone) else (if (on) R.string.ddn_arc_done else R.string.ddn_arc_undone)), Toast.LENGTH_SHORT).show() }
                     .onFailure { Toast.makeText(this, DdnErrors.text(this, it), Toast.LENGTH_LONG).show() }
             }
         }
