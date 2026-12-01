@@ -190,6 +190,19 @@
         <item name="android:textSize">12sp</item>
         <item name="android:textColor">@color/cobalt_on_scrim</item>
     </style>
+    <!-- The Gallery's memories row: the heading (Space Grotesk like the bar titles, a step under them) and a card's title
+         (on the scrim over the cover; the count under it is Meta). -->
+    <style name="TextAppearance.Cobalt.SectionTitle" parent="">
+        <item name="android:fontFamily">@font/space_grotesk_semibold</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:textColor">@color/cobalt_ink</item>
+    </style>
+    <style name="TextAppearance.Cobalt.CardTitle" parent="">
+        <item name="android:fontFamily">@font/inter_semibold</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:lineSpacingMultiplier">1.05</item>
+        <item name="android:textColor">@color/cobalt_on_scrim</item>
+    </style>
     <!-- An album tile's name and count. -->
     <style name="TextAppearance.Cobalt.TileTitle" parent="">
         <item name="android:fontFamily">@font/inter_semibold</item>
