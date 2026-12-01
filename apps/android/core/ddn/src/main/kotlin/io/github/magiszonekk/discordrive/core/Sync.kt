@@ -120,6 +120,10 @@ interface IndexReplica : AutoCloseable {
         val uploadId: String? = null,
         /** Rules 5: the thumbnail is hidden on the account (the type icon is shown instead). */
         val thumbHidden: Boolean = false,
+        /** Rules 6: a favourite of the account (Gallery). */
+        val favorite: Boolean = false,
+        /** Rules 6: kept out of the Gallery's timeline (albums and search still show it). */
+        val archived: Boolean = false,
     ) {
         val isFolder: Boolean get() = kind == "folder"
     }
@@ -362,6 +366,16 @@ class AccountSync(
         private set
     fun attrsAvailable(): Boolean = attrsKnown ?: runCatching { (api.health()["rulesVersion"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0) >= 5 }
         .getOrElse { return false }.also { attrsKnown = it }
+
+    /**
+     * The instance replays rules 6 (favourites and the archive). Only then may this device write `favorite` or
+     * `archived`: an older instance refuses such an op, and every older client stops at it ("update the app").
+     * Reading them needs nothing: a log without them replays as before.
+     */
+    @Volatile var attrs6Known: Boolean? = null
+        private set
+    fun attrs6Available(): Boolean = attrs6Known ?: runCatching { (api.health()["rulesVersion"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0) >= 6 }
+        .getOrElse { return false }.also { attrs6Known = it }
 
     /** A folder named `name` in `parentId` (outside the trash), made when there is none. Returns its ID. */
     fun folder(name: String, parentId: String = "root"): String {

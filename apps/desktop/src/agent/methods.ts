@@ -99,6 +99,7 @@ export const CORE_METHODS: Record<string, string[]> = {
   setAiSettings: ["o?"],
   galleryAvailable: [],
   attrsAvailable: [],
+  attrs6Available: [],
   setThumbHidden: ["s[]", "b"],
   safeState: [],
   safeCreate: ["s"],
