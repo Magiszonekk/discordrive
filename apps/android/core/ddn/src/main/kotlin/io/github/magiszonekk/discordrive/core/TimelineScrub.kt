@@ -16,11 +16,19 @@ import java.time.LocalDate
  * @param rowCount rows of the list (headers and photos)
  * @param columns cells per line of the grid
  * @param viewportRows rows of the grid that fit on one screen (the handle reaches the bottom on the last one)
+ * @param lead rows in front of the first day header that are not part of the timeline (the Gallery's memories
+ *   card): the bar does not count them, the top of the bar is the top of the list, and the first day is below them
  */
-class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray, val rowCount: Int, val columns: Int, private val viewportRows: Int = 1) {
+class TimelineScrub(headAt: IntArray, private val headDay: LongArray, val rowCount: Int, val columns: Int, private val viewportRows: Int = 1, private val lead: Int = 0) {
+    /** The headers' places counted from the first day (the lead rows cut off): the timeline's own coordinates. */
+    private val headAt: IntArray = IntArray(headAt.size) { headAt[it] - lead }
+    /** Rows of the timeline itself (what the bar measures). */
+    private val rows: Int = rowCount - lead
+
     init {
         require(headAt.size == headDay.size) { "one day per header" }
         require(columns >= 1) { "columns" }
+        require(lead in 0..rowCount && (headAt.isEmpty() || headAt[0] >= lead)) { "lead" }
     }
 
     /** A calendar month: the scrubber's bubble says "lis 2024". */
@@ -31,11 +39,11 @@ class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray
 
     val headCount: Int get() = headAt.size
 
-    /** The whole list in lines × [columns] (headers count as a full line). */
-    val total: Long = weightBefore(rowCount)
+    /** The whole timeline in lines × [columns] (headers count as a full line; the lead rows are not in it). */
+    val total: Long = weightBefore(rows)
 
     /** How far the first visible row can travel: the scrollable part of the bar (the rest is the screen). */
-    private val room: Long = (total - weightBefore(viewportRows.coerceAtLeast(1).coerceAtMost(rowCount))).coerceAtLeast(0)
+    private val room: Long = (total - weightBefore(viewportRows.coerceAtLeast(1).coerceAtMost(rows))).coerceAtLeast(0)
 
     /** Headers before [position]. */
     private fun headsBefore(position: Int): Int {
@@ -44,11 +52,12 @@ class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray
         return lo
     }
 
-    /** Where the row at [position] starts, in cells of the grid from the top. */
+    /** Where the row at [position] (counted from the first day) starts, in cells of the grid from there. */
     fun weightBefore(position: Int): Long = position.toLong() + headsBefore(position).toLong() * (columns - 1)
 
-    /** Index of the header of the day that holds [position] (-1: before the first header). */
-    private fun headIndexAt(position: Int): Int {
+    /** Index of the header of the day that holds [position] (-1: before the first header; the lead rows count as the first day). */
+    private fun headIndexAt(listPosition: Int): Int {
+        val position = (listPosition - lead).coerceAtLeast(0)
         var lo = 0; var hi = headAt.size
         while (lo < hi) { val mid = (lo + hi) ushr 1; if (headAt[mid] <= position) lo = mid + 1 else hi = mid }
         return lo - 1
@@ -60,8 +69,8 @@ class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray
      * down to the header of the day: taking the handle without moving must not move the list by a day.
      */
     fun thumbAt(first: Int, last: Int): Float {
-        if (rowCount == 0 || room <= 0) return 0f
-        val a = weightBefore(first.coerceIn(0, rowCount))
+        if (rows <= 0 || room <= 0) return 0f
+        val a = weightBefore((first - lead).coerceIn(0, rows))
         return (a.toFloat() / room).coerceIn(0f, 1f)
     }
 
@@ -72,8 +81,8 @@ class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray
      */
     fun positionAt(fraction: Float): Int {
         if (rowCount == 0) return 0
-        if (room <= 0) return if (fraction > 0.5f) headAt.lastOrNull() ?: rowCount - 1 else 0
-        if (headAt.isEmpty()) return ((fraction.coerceIn(0f, 1f) * room).toInt()).coerceIn(0, rowCount - 1)
+        if (room <= 0) return if (fraction > 0.5f) (headAt.lastOrNull()?.plus(lead)) ?: rowCount - 1 else 0
+        if (headAt.isEmpty()) return ((fraction.coerceIn(0f, 1f) * room).toInt() + lead).coerceIn(0, rowCount - 1)
         val target = Math.round(fraction.coerceIn(0f, 1f) * room).toLong()
         // The last header that starts at or before the target (weights grow with the index).
         var lo = 0; var hi = headAt.size
@@ -81,7 +90,8 @@ class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray
             val mid = (lo + hi) ushr 1
             if (headAt[mid].toLong() + mid.toLong() * (columns - 1) <= target) lo = mid + 1 else hi = mid
         }
-        return headAt[(lo - 1).coerceAtLeast(0)]
+        // The first day: the top of the list (the lead rows, if any, are above it).
+        return if (lo <= 1) 0 else headAt[lo - 1] + lead
     }
 
     /** The day shown at [position] as an epoch day; null: the "no date" group (or no headers). */
@@ -100,7 +110,7 @@ class TimelineScrub(private val headAt: IntArray, private val headDay: LongArray
         for (i in headAt.indices) {
             if (headDay[i] == NO_DATE) continue
             val m = monthOf(headDay[i])
-            if (m != last) { out += MonthStart(m, headAt[i]); last = m }
+            if (m != last) { out += MonthStart(m, headAt[i] + lead); last = m }
         }
         return out
     }

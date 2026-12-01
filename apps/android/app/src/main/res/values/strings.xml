@@ -686,6 +686,20 @@ Tekst: %3$s</string>
     <string name="ddn_info_map">Mapa</string>
     <!-- Selection (Files, Gallery, albums) -->
     <string name="ddn_no_date">Bez daty</string>
+    <!-- Memories above the Gallery's timeline -->
+    <string name="ddn_memories">Wspomnienia</string>
+    <plurals name="ddn_mem_years_ago">
+        <item quantity="one">%d rok temu</item>
+        <item quantity="few">%d lata temu</item>
+        <item quantity="many">%d lat temu</item>
+        <item quantity="other">%d lat temu</item>
+    </plurals>
+    <plurals name="ddn_mem_photos">
+        <item quantity="one">%d zdjęcie</item>
+        <item quantity="few">%d zdjęcia</item>
+        <item quantity="many">%d zdjęć</item>
+        <item quantity="other">%d zdjęcia</item>
+    </plurals>
     <string name="ddn_select_all">Zaznacz wszystko</string>
     <string name="ddn_move_to">Przenieś do…</string>
     <string name="ddn_moved">Przeniesiono.</string>

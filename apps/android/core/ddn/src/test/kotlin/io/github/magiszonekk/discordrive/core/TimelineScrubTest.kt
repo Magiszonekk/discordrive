@@ -128,4 +128,28 @@ class TimelineScrubTest {
         // 2 000 days back from 2024-11-30: 66 calendar months, each once.
         assertEquals(b.days.map { TimelineScrub.monthOf(it) }.distinct().size, b.map.months().size)
     }
+
+    @Test fun leadRowsAboveTheFirstDayAreNotOnTheBar() {
+        // A card row at position 0 (the Gallery's memories), then the same list as without it, shifted by one.
+        val days = (0 until 10).map { day(2024, 11, 20) - it to 12 }
+        val plain = build(days, viewportRows = 31)
+        val at = plain.at.map { it + 1 }
+        val led = TimelineScrub(at.toIntArray(), plain.days.toLongArray(), plain.map.rowCount + 1, 4, 31, lead = 1)
+        // The bar measures the timeline only: same total, same thumb for the same part of it.
+        assertEquals(plain.map.total, led.total)
+        assertEquals(0f, led.thumbAt(0, 30))
+        assertEquals(1f, led.thumbAt(led.rowCount - 31, led.rowCount - 1))
+        assertEquals(plain.map.thumbAt(plain.at[5], plain.at[5] + 30), led.thumbAt(at[5], at[5] + 30))
+        // The top of the bar is the top of the list (the cards), the next days are the same ones shifted by the lead.
+        assertEquals(0, led.positionAt(0f))
+        for (f in listOf(0.2f, 0.5f, 0.99f, 1f)) {
+            val want = plain.map.positionAt(f)
+            assertEquals(if (want == 0) 0 else want + 1, led.positionAt(f), "at $f")
+        }
+        // The card row counts as the first day's part of the list (its bubble says the newest month).
+        assertEquals(plain.map.dayAt(0), led.dayAt(0))
+        assertEquals(plain.map.dayAt(plain.at[3] + 2), led.dayAt(at[3] + 2))
+        assertEquals(plain.map.months().map { it.month }, led.months().map { it.month })
+        assertEquals(plain.map.months().drop(1).map { it.position + 1 }, led.months().drop(1).map { it.position })
+    }
 }
