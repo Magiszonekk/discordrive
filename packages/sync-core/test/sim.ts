@@ -436,9 +436,11 @@ export function runCase(actions: Action[], stats: Stats): void {
         break;
       }
       case "attr": {
-        // Rules 5: hide/show a file's thumbnail (sometimes a folder or an unknown node: rejected/skipped).
+        // Rules 5/6: set/clear a display attribute (thumbHidden, favorite, archived); sometimes a folder or
+        // an unknown node (rejected/skipped), sometimes an unknown attribute name (rejected).
         const id = a.z % 7 === 0 ? pickNode(d, userNodes(d), a.x) : pickNode(d, files(d), a.x);
-        if (id) d.r.enqueue({ type: "set_attr", nodeId: id, attr: "thumbHidden", value: a.y % 3 !== 0 });
+        const attr = pick(["thumbHidden", "favorite", "archived"] as const, a.y)!;
+        if (id) d.r.enqueue({ type: "set_attr", nodeId: id, attr, value: a.z % 3 !== 0 });
         break;
       }
       case "gc":

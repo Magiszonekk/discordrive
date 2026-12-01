@@ -29,8 +29,13 @@ export type NodeKind = "file" | "folder";
  *      file-type icon instead of its thumbnail on every device). The later op wins; no conflict, no
  *      notice. Kept through renames, moves, the trash and new versions; a rule-7 copy keeps it too.
  *      Nodes without attributes keep exactly their old state (the field is absent).
+ *  6 - two more display attributes of a file: `favorite` (the account's favourites) and `archived`
+ *      (hidden from the Gallery's timeline, kept in albums and search). Same `set_attr` op and the same
+ *      rules as `thumbHidden` (the later op wins, no conflict, kept through renames, moves, the trash and
+ *      new versions); only the attribute name is new, so a log of rules 5 replays exactly as before and a
+ *      device writes 6 only once someone uses one of the new attributes.
  */
-export const RULES_VERSION = 5;
+export const RULES_VERSION = 6;
 /**
  * Rules version clients write. Lags RULES_VERSION while a new version rolls out: every reader
  * (web, desktop, phone, the plain server) learns to replay it first, writers switch later, so a
@@ -154,13 +159,19 @@ export interface NodeRecord {
   attrs?: NodeAttrs;
 }
 
-/** Rules 5: attributes a `set_attr` op can set. Only set ones are stored (`true`); clearing removes the key. */
+/** Rules 5/6: attributes a `set_attr` op can set. Only set ones are stored (`true`); clearing removes the key. */
 export interface NodeAttrs {
-  /** Show the file-type icon instead of the thumbnail (every device of the account). */
+  /** Show the file-type icon instead of the thumbnail (every device of the account). Rules 5. */
   thumbHidden?: true;
+  /** The account's favourite (Gallery). Rules 6. */
+  favorite?: true;
+  /** Hidden from the Gallery's timeline, kept in albums and search (Gallery only). Rules 6. */
+  archived?: true;
 }
 export type NodeAttr = keyof NodeAttrs;
-export const NODE_ATTRS: readonly NodeAttr[] = ["thumbHidden"];
+export const NODE_ATTRS: readonly NodeAttr[] = ["thumbHidden", "favorite", "archived"];
+/** Rules 6 added `favorite` and `archived`; a `set_attr` of one of them needs rules 6. */
+export const RULES6_ATTRS: readonly NodeAttr[] = ["favorite", "archived"];
 
 export type UploadStatus =
   /** upload_begin applied, fragments may be in flight. */
