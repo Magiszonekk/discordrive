@@ -727,10 +727,10 @@ open class DdnActivity : AppCompatActivity() {
 
     /** The row's frame: the heading and the cards' strip (filled by [bindMemories]). */
     private fun memoriesView(): LinearLayout {
-        val v = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = ViewGroup.LayoutParams(-1, -2); setPaddingRelative(0, dp(8), 0, dp(4)) }
+        val v = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = ViewGroup.LayoutParams(-1, -2); setPaddingRelative(0, dp(14), 0, dp(8)) }
         v.addView(TextView(this).apply {
-            androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_RowTitle)
-            text = getString(R.string.ddn_memories); setPaddingRelative(dp(12), 0, dp(12), dp(8))
+            androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_SectionTitle)
+            text = getString(R.string.ddn_memories); setPaddingRelative(dp(12), 0, dp(12), dp(10))
             // A heading for TalkBack's list of headings.
             androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
         })
@@ -748,19 +748,21 @@ open class DdnActivity : AppCompatActivity() {
 
     private fun bindMemories(s: DdnSession, v: LinearLayout, cards: List<DdnMemories.Card>, cell: Int) {
         val strip = v.getChildAt(1) as RecyclerView
-        val w = (resources.displayMetrics.widthPixels * 0.36f).toInt().coerceIn(dp(120), dp(180))
+        // Two cards and a peek of the third (4:5): the dates of a trip fit on two lines.
+        val w = (resources.displayMetrics.widthPixels * 0.42f).toInt().coerceIn(dp(132), dp(190))
         strip.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun getItemCount() = cards.size
             override fun onCreateViewHolder(p: ViewGroup, t: Int): RecyclerView.ViewHolder {
                 val f = FrameLayout(this@DdnActivity).apply {
-                    layoutParams = RecyclerView.LayoutParams(w, w * 4 / 3).apply { marginEnd = dp(8) }
-                    setBackgroundResource(R.drawable.bg_cobalt_icon); clipToOutline = true; isClickable = true
+                    layoutParams = RecyclerView.LayoutParams(w, w * 5 / 4).apply { marginEnd = dp(8) }
+                    setBackgroundResource(R.drawable.bg_cobalt_icon); clipToOutline = true; isClickable = true; isFocusable = true
+                    val tv = android.util.TypedValue(); theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true); foreground = getDrawable(tv.resourceId)
                 }
                 f.addView(ImageView(this@DdnActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1))
-                f.addView(View(this@DdnActivity).apply { setBackgroundResource(R.drawable.bg_cobalt_scrim_bottom) }, FrameLayout.LayoutParams(-1, dp(84), Gravity.BOTTOM))
-                val words = LinearLayout(this@DdnActivity).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(dp(10), 0, dp(10), dp(10)) }
-                words.addView(TextView(this@DdnActivity).apply { androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_RowTitle); setTextColor(getColor(R.color.cobalt_on_scrim)); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
-                words.addView(TextView(this@DdnActivity).apply { androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_RowSub); setTextColor(getColor(R.color.cobalt_on_scrim)); alpha = 0.8f; maxLines = 1 })
+                f.addView(View(this@DdnActivity).apply { setBackgroundResource(R.drawable.bg_cobalt_scrim_bottom) }, FrameLayout.LayoutParams(-1, dp(128), Gravity.BOTTOM))
+                val words = LinearLayout(this@DdnActivity).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(dp(12), 0, dp(12), dp(12)) }
+                words.addView(TextView(this@DdnActivity).apply { androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_CardTitle); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+                words.addView(TextView(this@DdnActivity).apply { androidx.core.widget.TextViewCompat.setTextAppearance(this, R.style.TextAppearance_Cobalt_Meta); setTextColor(getColor(R.color.cobalt_on_scrim)); alpha = 0.82f; maxLines = 1 }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
                 f.addView(words, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
                 return object : RecyclerView.ViewHolder(f) {}
             }
