@@ -3,6 +3,7 @@ package io.github.magiszonekk.discordrive.core
 import io.github.magiszonekk.discordrive.core.Memories.Kind
 import io.github.magiszonekk.discordrive.core.Memories.Photo
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.LocalDate
@@ -196,5 +197,18 @@ class MemoriesTest {
         assertTrue((t1 - t0) / 1_000_000 < 1500, "onThisDay too slow")
         assertTrue((t2 - t1) / 1_000_000 < 1500, "groups too slow")
         assertTrue(gr.size <= 12)
+    }
+
+    @Test
+    fun sameCardsLooksAtThePhotosNotOnlyTheKey() {
+        val day = LocalDate.of(2024, 6, 1)
+        val one = Memories.Memory(Memories.Kind.ON_THIS_DAY, listOf("a"), day, day, 2)
+        val two = Memories.Memory(Memories.Kind.ON_THIS_DAY, listOf("a", "b"), day, day, 2)
+        assertTrue(Memories.sameCards(listOf(one, two), listOf(one, two)))
+        // A photo archived out of the card: the key (the first photo) is unchanged, the card is not the same.
+        assertFalse(Memories.sameCards(listOf(two), listOf(one)))
+        assertFalse(Memories.sameCards(listOf(one), listOf(one, two)))
+        assertFalse(Memories.sameCards(listOf(two), listOf(one, two).reversed()))
+        assertTrue(Memories.sameCards(emptyList(), emptyList()))
     }
 }
