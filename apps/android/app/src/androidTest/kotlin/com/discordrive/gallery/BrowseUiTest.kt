@@ -450,6 +450,12 @@ class BrowseUiTest {
         r["selFavArchiveUndone"] = waitUntil { media.all { sess.node(it)?.let { n -> !n.favorite && !n.archived } == true } } && sess.media(100, null).map { it.id }.containsAll(media)
         // The undo went through the session, not the screen: the list is read again, and waited for until the
         // photos are back in the timeline (the long press below needs a row to stand on).
+        // Nothing is added in Favorites / Archive: the bar's upload icon is gone there, back on the timeline.
+        var upTimeline = false
+        var upArchive = true
+        s.onActivity { a -> upTimeline = a.uploadIconShownForTest(); a.openGalleryViewForTest(GalleryView.ARCHIVE) }
+        s.onActivity { a -> upArchive = a.uploadIconShownForTest(); a.openGalleryViewForTest(GalleryView.TIMELINE) }
+        r["uploadOnlyOnTimeline"] = upTimeline && !upArchive
         s.onActivity { a -> a.refreshForTest() }
         r["selTimelineBackAfterUndo"] = waitUntil { items(s) >= media.size }
         s.onActivity { a -> first = a.positionOfItemForTest(0) }
