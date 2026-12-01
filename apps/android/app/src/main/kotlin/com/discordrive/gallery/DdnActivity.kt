@@ -715,7 +715,6 @@ open class DdnActivity : AppCompatActivity() {
     }
 
     private fun applyMemories(s: DdnSession, cards: List<DdnMemories.Card>, forView: GalleryView) {
-        android.util.Log.i("ddn-ui", "memories apply: ${cards.size} cards, shown ${memoryCards.size}, view $forView/$galleryView gallery=$gallery")
         if (!gallery || galleryView != forView || forView != GalleryView.TIMELINE) return
         if (cards.map { it.memory.key } == memoryCards.map { it.memory.key }) return
         memoryCards = cards

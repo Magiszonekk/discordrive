@@ -36,9 +36,7 @@ object DdnMemories {
         last?.let { if (it.key == key) return it.cards }
         val pool = if (shown.size < SHOWN) shown else s.media(POOL, null, locked, GalleryView.TIMELINE)
         val out = build(pool, dates, today, zone)
-        val zoneNow = ZoneId.systemDefault()
-        android.util.Log.i("ddn-ui", "memories: zone $zoneNow, dated days ${pool.mapNotNull { p -> p.manifestRef?.let { dates[it] }?.takeIf { it > 0 } }.map { java.time.Instant.ofEpochMilli(it).atZone(zoneNow).toLocalDate() }.distinct().take(8)}")
-        android.util.Log.i("ddn-ui", "memories: ${pool.size} photos, ${pool.count { p -> p.manifestRef?.let { dates[it] ?: 0L }?.let { it > 0 } == true }} dated, ${out.size} cards for $today")
+        android.util.Log.i("ddn-ui", "memories: ${pool.size} photos, ${out.size} cards")
         last = Kept(key, out)
         return out
     }
